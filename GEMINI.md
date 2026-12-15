@@ -1,86 +1,65 @@
 # GEMINI.md: Project "Ago"
 
-This document provides a comprehensive overview of the "Ago" project for future development and analysis.
+An overview of the codebase for future development and analysis.
 
 ## Project Overview
 
-**Ago** is a compiler for a custom programming language, also named "Ago". The language features Latin-based keywords and a C-style syntax. The compiler's toolchain is written in Python and it is designed to transpile Ago source code into Rust.
+**Ago** is a language with Latin keywords and C-style syntax. The type of every
+variable and function is given by its name ending (`-a` int, `-ae` float, `-am` bool,
+`-es` string, `-aem`/`-arum`/`-as`/`-erum` typed lists, `-u` struct, `-uum` list,
+`-ium` any, `-e` range, `-o` function, `-i` null). A Python front end transpiles
+Ago to Rust, and cargo compiles it against the runtime crate `ago_stdlib`.
 
-The project is in an early, incomplete stage of development. The final architecture is outlined in the Nix configuration, but the core transpilation logic is not yet implemented.
+## Pipeline
 
-### Key Technologies
+1. **Parser (`src/AgoParser.py`):** a hand-written recursive-descent parser.
+   It produces exactly the AST shapes the old TatSu-generated parser produced:
+   tuples, closures, `AST` dicts with `parseinfo`, and TatSu's rule that a name
+   assigned twice becomes a list. `src/Ago.g4` is the grammar specification.
+   `bench/ab_parser.py` checks that the parser matches the TatSu reference
+   (`bench/reference/AgoTatsuParser.py`, which needs `tatsu==5.13.2`).
+2. **Semantic checker (`src/AgoSemanticChecker.py`, `src/AgoSymbolTable.py`):**
+   type and scope rules, including the one-variable-per-stem rule.
+3. **Code generator (`src/AgoCodeGenerator.py`):** emits Rust in which every value
+   is an `AgoType`. Its optimizations:
+   - tree-shaking of unused prelude functions;
+   - mutated parameters taken by value, `std::mem::take` for `x = f(x)`, and
+     move-out on return;
+   - `add_assign`, `get_field`/`set_field`/`put` for indexing without clones;
+   - guarded native-Int fast paths (`src/AgoFastPath.py`);
+   - native i128 iteration over range literals (`int_range`).
+4. **Driver (`main.py`):** prepends `stdlib/prelude.ago`, maps error lines back
+   to the user's file (`--json` gives machine-readable diagnostics), and caches
+   binaries in `~/.cache/ago/bin`, keyed by sha256 of the Rust + stdlib + version.
+   Cargo builds in a single project at `~/.cache/ago/build`, so the stdlib
+   is compiled only once.
+5. **Runtime (`src/rust`):** `types.rs` (`AgoType`, 32 bytes; struct and range
+   are boxed), `operators.rs` (inline fast paths, cold slow paths),
+   `collections.rs`, `iterators.rs` (the `AgoIter` enum), and `functions.rs`
+   (buffered stdout, flushed by `OutputGuard` and before input).
 
-*   **Language Implementation:** Python
-*   **Parsing:** [Tatsu](https://tatsu.readthedocs.io/en/stable/) library is used to parse the Ago grammar.
-*   **Environment & Build:** [Nix Flakes](https://nixos.wiki/wiki/Flakes) are used to define a reproducible development environment and the final build process.
-*   **Target Language:** Rust
-*   **Development Tools:**
-    *   `pytest` for testing.
-    *   `ruff` for Python linting.
-    *   `pyright` for static type checking.
+## Tooling
 
-### Architecture
+- `ago vscode`: installs `vscode_ext/` (see `src/AgoVSCode.py`).
+- `bench/run.py --base REF`: A/B benchmarks between git refs.
+- `bench/native/compare.py`: Ago vs Python vs Rust.
+- `bench/codegen_snapshot.py [--write]`: snapshot of generated Rust, used to
+  check that refactors leave the output unchanged.
+- See `bench/RESULTS.md` for numbers and `docs/tooling.md` for planned tools.
 
-The project consists of several key components:
-
-1.  **Grammar (`src/Ago.g4`):** A Tatsu grammar file defining the syntax of the Ago language.
-2.  **Parser (`src/main.py`):** The current entry point. It uses Tatsu to parse an Ago source file and prints the resulting Abstract Syntax Tree (AST).
-3.  **Semantic Analyzer (`src/semantic_checker.py`):** A semantic walker designed to traverse the AST, check for correctness (e.g., variable declarations, type compatibility), and manage symbols using a `SymbolTable`. **Note: This is not yet integrated into the main execution flow.**
-4.  **Symbol Table (`src/symbol_table.py`):** A data structure for tracking identifiers (variables, functions) and their properties within different scopes.
-5.  **Build Configuration (`flake.nix`):** The source of truth for the intended project architecture. It defines a build process that:
-    a.  Executes `src/main.py` to transpile an `.ago` file into a temporary `.rs` file.
-    b.  Compiles the generated Rust file with `rustc` to create a native executable.
-
-## Building and Running
-
-The project uses Nix for environment management.
-
-### 1. Setup Development Environment
-
-To get a shell with all the required dependencies (`python`, `tatsu`, `rustc`, `ruff`, `pytest`), run:
-
-```sh
-nix develop
-```
-
-All subsequent commands should be run inside this shell.
-
-### 2. Running the Parser (Current State)
-
-The `main.py` script currently only parses a file and prints its AST. It does not yet transpile to Rust.
-
-```sh
-python src/main.py test/resources/temptare.ago
-```
-
-### 3. Building the Transpiler (Intended Final Product)
-
-The `flake.nix` file defines the intended build process. This command will create an `ago` executable in the `result/bin/` directory.
+## Testing
 
 ```sh
-nix build
+pytest -n 4                          # Python suite (about 20 s)
+(cd src/rust && cargo test)          # runtime tests
+node vscode_ext/test/extension.test.js
 ```
 
-**Note:** This will currently produce a broken executable. The `ago` script expects `src/main.py` to output Rust code, but it currently outputs a printed AST, which will cause `rustc` to fail.
+## Conventions
 
-### 4. Running Tests
-
-The project is configured to use `pytest`.
-
-```sh
-pytest
-```
-
-## Development Conventions
-
-*   **Linting:** Use `ruff` to check for style and code quality issues.
-    ```sh
-    ruff check .
-    ```
-*   **Type Checking:** Use `pyright` to perform static type analysis.
-    ```sh
-    pyright
-    ```
-*   **Grammar:** The language grammar is defined in `src/Ago.g4` using Tatsu's syntax.
-*   **Semantic Analysis:** The `AgoSemantics` class in `src/semantic_checker.py` is the designated place for implementing semantic rules and checks. Any new language feature will likely require corresponding changes here.
-*   **Code Generation:** The Rust code generation logic needs to be implemented in `src/main.py` (or a module it calls) to fulfill the contract defined in `flake.nix`.
+- Run `bench/codegen_snapshot.py --write` before a codegen refactor and
+  `bench/codegen_snapshot.py` after it. Any diff must be intended.
+- Benchmark runtime changes with `bench/run.py --base <previous ref>` and keep
+  only measured wins.
+- Parser changes must keep `bench/ab_parser.py` at 0 mismatches, or change
+  the reference on purpose.
