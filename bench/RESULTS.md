@@ -49,10 +49,21 @@ against Ago's.
 - **Lists are `ListAny`.** The sieve's 2M booleans take 64 MB, against Rust's
   2 MB of `bool`. Converting literals to `BoolList` and similar types would change
   equality semantics (`ListAny` ≠ `BoolList`), so it was left alone.
-- **No static typing in codegen yet.** Type is fixed by name ending (`-a` is an int),
-  so the next big step is to emit native `i128`/`f64`/`bool` locals for
-  variables whose type the checker can prove. A hand-edited `loops` run with native
-  locals takes 11 ms (against 48 ms now and 7.4 ms in Rust).
+- **No static typing in codegen yet.** Type is fixed by name ending (`-a` is an
+  int), and values are now converted on the way into typed names, so the
+  remaining step is to emit native `i128`/`f64`/`bool` locals for those names.
+  A hand-edited `loops` run with native locals takes 11 ms (against 48 ms now
+  and 7.4 ms in Rust).
+
+### Cost of converting values into typed names
+
+Converting at parameters, returns, declarations, assignments and loop
+variables is placed inside the slow arm of each fast path. Values already
+known to fit are not checked again: literals, `.as_type` casts, list literals,
+and variables of the same ending. Interleaved best-of-15 runs against the
+previous commit: fib 0.94–0.96× (one tag check per call), sieve 1.05×,
+everything else within noise. Wrapping a list declaration in a conversion
+call had cost the sieve 30%, so list literals skip it.
 
 ## A/B experiments that were rejected
 

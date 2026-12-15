@@ -298,18 +298,25 @@ def _prepare(expr: str):
     return lets, leaves, node, _render(node)
 
 
-def fast_value(expr: str) -> str:
-    """Rewrite an AgoType-valued expression with an Int fast path."""
+def fast_value(expr: str, conv=None) -> str:
+    """Rewrite an AgoType-valued expression with an Int fast path.
+
+    ``conv`` (optional) converts a value to the type of the name it is
+    stored in; it is applied to each arm separately so that a fast arm
+    which already has the right type stays free of checks.
+    """
+    if conv is None:
+        conv = _identity
     if "(" not in expr:
-        return expr
+        return conv(expr)
     node = _parse(expr)
     if node is not None and node[0] == "call":
         folded = _fold(node)
         if folded is not None:
-            return f"AgoType::Int({folded})"
+            return conv(f"AgoType::Int({folded})")
     prep = _prepare(expr)
     if prep is None:
-        return expr
+        return conv(expr)
     lets, leaves, node, generic = prep
     scrut, pat, names = _guard(leaves)
     native = _int_expr(node, names)
@@ -318,9 +325,13 @@ def fast_value(expr: str) -> str:
         native = _bool_expr(node, names)
         wrap = "AgoType::Bool"
     if native is None:
-        return expr
-    body = f"match {scrut} {{ {pat} => {wrap}({native}), _ => {generic} }}"
+        return conv(expr)
+    body = f"match {scrut} {{ {pat} => {conv(f'{wrap}({native})')}, _ => {conv(generic)} }}"
     return f"{{ {lets} {body} }}" if lets else f"({body})"
+
+
+def _identity(expr: str) -> str:
+    return expr
 
 
 def fast_cond(expr: str) -> str:

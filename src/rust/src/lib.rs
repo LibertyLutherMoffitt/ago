@@ -13,8 +13,9 @@ pub use functions::{
     aequalam, apertu, audies, dici, exei, flush_stdout, scribi, species, OutputGuard,
 };
 pub use iterators::{into_iter, AgoIter};
+pub use casting::{conform, conform_mut, conform_ref, fits};
 pub use operators::{
-    add, add_assign, and, idiv, imod, int_range, bitwise_and, bitwise_or, bitwise_xor, contains, divide, elvis, greater_equal,
+    add, add_assign, add_assign_as, and, idiv, imod, int_range, bitwise_and, bitwise_or, bitwise_xor, contains, divide, elvis, greater_equal,
     greater_than, less_equal, less_than, modulo, multiply, not, or, slice, sliceto, subtract,
     unary_minus, unary_plus,
 };

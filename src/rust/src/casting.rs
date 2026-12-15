@@ -497,3 +497,79 @@ impl AgoType {
         }
     }
 }
+
+// --- Conversion at typed names ---------------------------------------------
+//
+// A value entering a name with a type ending (parameter, declaration,
+// assignment, loop variable, return value of a typed function) is converted
+// to that ending's type, exactly like a cast by ending (`xes`).  Values that
+// already fit are passed through untouched, so the common case is a single
+// discriminant check.
+//
+// Lists keep their representation (any list fits any list ending; element
+// types are checked separately by `validate_list`), and `inanis` is kept
+// as-is for every name: it is Ago's "no value" (e.g. `invena` returning
+// inanis when nothing is found), not something to convert to 0 or "".
+
+use std::borrow::Cow;
+
+/// Does `v` already satisfy a name ending whose type is `t`?
+#[inline]
+pub fn fits(v: &AgoType, t: TargetType) -> bool {
+    match (v, t) {
+        (_, TargetType::Any) | (AgoType::Null, _) => true,
+        (AgoType::Int(_), TargetType::Int)
+        | (AgoType::Float(_), TargetType::Float)
+        | (AgoType::Bool(_), TargetType::Bool)
+        | (AgoType::String(_), TargetType::String) => true,
+        (
+            AgoType::IntList(_)
+            | AgoType::FloatList(_)
+            | AgoType::BoolList(_)
+            | AgoType::StringList(_)
+            | AgoType::ListAny(_),
+            TargetType::IntList
+            | TargetType::FloatList
+            | TargetType::BoolList
+            | TargetType::StringList
+            | TargetType::ListAny,
+        ) => true,
+        (AgoType::Struct(_), TargetType::Struct) => true,
+        (AgoType::Range(_), TargetType::Range) => true,
+        _ => false,
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn conform_slow(v: &AgoType, t: TargetType) -> AgoType {
+    v.as_type(t)
+}
+
+/// Convert an owned value to the type of the name it is stored in.
+#[inline]
+pub fn conform(v: AgoType, t: TargetType) -> AgoType {
+    if fits(&v, t) {
+        v
+    } else {
+        conform_slow(&v, t)
+    }
+}
+
+/// Borrowing variant for by-reference parameters: no copy when it fits.
+#[inline]
+pub fn conform_ref(v: &AgoType, t: TargetType) -> Cow<'_, AgoType> {
+    if fits(v, t) {
+        Cow::Borrowed(v)
+    } else {
+        Cow::Owned(conform_slow(v, t))
+    }
+}
+
+/// In-place variant (after `x += y`, which may change x's type).
+#[inline]
+pub fn conform_mut(v: &mut AgoType, t: TargetType) {
+    if !fits(v, t) {
+        *v = conform_slow(v, t);
+    }
+}

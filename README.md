@@ -120,6 +120,30 @@ des geta() {
 xae := getae()     # Calls geta(), casts result to float
 ```
 
+The same conversion happens whenever a value enters a name with a type ending:
+function parameters, return values, declarations, reassignments, loop
+variables and lambda parameters. A name's ending therefore always describes
+what it holds:
+
+```go
+des dupla(na) {    # na is an int parameter
+    redeo na * 2
+}
+bium := 2.7
+dupla(bium)        # 2.7 is converted to 2 on entry, so this returns 4
+
+ka := bium         # 2
+pro ja in [1.9, "3"] { dici(jes) }   # ja is 1, then 3
+```
+
+Two exceptions:
+- `inanis` is never converted. It is Ago's "no value" for every type, so
+  `xa := [1, 2].invena(9)` is `inanis`, not 0.
+- Lists keep their representation; element types are checked separately.
+
+A conversion that is impossible, such as `"s"` into an `-a` name, stops the
+program with a runtime error.
+
 ### Variables
 
 ```go

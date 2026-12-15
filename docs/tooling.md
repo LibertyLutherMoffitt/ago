@@ -46,8 +46,10 @@
 
 ## Compiler work these tools would benefit from
 
-- **Typed codegen.** Emit native `i128`/`f64`/`bool`/`String` locals for variables
-  whose type the checker proves from the name ending, which gives about 4–5× on arithmetic code
-  (see `bench/RESULTS.md`).
+- **Typed codegen.** Every way into a typed name now converts (see
+  "Implicit Type Casting" in the README), so `xa` always holds an Int or
+  `inanis`. That makes it possible to emit native `i128`/`f64`/`bool`/`String`
+  locals, with an `Option` where `inanis` can occur. This should give about 4–5×
+  on arithmetic code (see `bench/RESULTS.md`).
 - **Typed list literals.** Use `BoolList` / `IntList` storage with equality
   that ignores the representation.

@@ -171,6 +171,62 @@ def _split_top_args(text: str):
     return parts
 
 
+_LITERAL_CTOR = {
+    "Int": "AgoType::Int(",
+    "Float": "AgoType::Float(",
+    "Bool": "AgoType::Bool(",
+    "String": "AgoType::String(",
+}
+
+
+_LIST_TARGETS = {"IntList", "FloatList", "BoolList", "StringList", "ListAny"}
+
+
+def conform_target(name: str) -> Optional[str]:
+    """TargetType a value stored in `name` is converted to, or None.
+
+    Function (-o), range (-e), null (-i) and any (-ium) names are not converted.
+    """
+    suffix, _ = get_suffix_and_stem(name)
+    target = ENDING_TO_RUST_TARGET.get(suffix) if suffix else None
+    return None if target in (None, "Any") else target
+
+
+def conform_expr(expr: str, target: Optional[str]) -> str:
+    """Wrap an owned expression in `conform(.., T)` unless it visibly has type T."""
+    if target is None:
+        return expr
+    ctor = _LITERAL_CTOR.get(target)
+    if ctor and expr.startswith(ctor) and _closes_at_end(expr, len(ctor) - 1):
+        return expr
+    cast = f".as_type(TargetType::{target})"
+    if expr.endswith(cast):
+        return expr
+    # List literals (validated or not) fit every list ending.
+    if target in _LIST_TARGETS and (
+        expr.startswith("AgoType::ListAny(vec![")
+        or expr.startswith("validate_list(AgoType::ListAny(vec![")
+    ):
+        return expr
+    # Every way into a typed name converts, so a typed variable of the same
+    # type already fits (invariant: `xa` always holds an Int or inanis).
+    m = _PLAIN_VAR.fullmatch(expr)
+    if m and conform_target(m.group(1)) == target:
+        return expr
+    return f"conform({expr}, TargetType::{target})"
+
+
+_PLAIN_VAR = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\.clone\(\))?")
+
+
+def typed_value(expr: str, name: str) -> str:
+    """Fast-path `expr` and convert it to the type of `name`'s ending."""
+    target = conform_target(name)
+    if target is None:
+        return fast_value(expr)
+    return fast_value(expr, lambda e: conform_expr(e, target))
+
+
 def _range_literal(expr: str):
     """If expr is exactly `slice(&a, &b)` / `sliceto(&a, &b)`, return (a, b, inclusive)."""
     for name, inclusive in (("sliceto(", False), ("slice(", True)):
@@ -203,6 +259,8 @@ class AgoCodeGenerator:
         self.function_spans: list[tuple[str, int, int]] = []
         # func name -> per-parameter flag: taken by value (mutated in body)
         self.byval_params: dict[str, list[bool]] = {}
+        # Return-value conversion target of the function being generated
+        self._return_target: Optional[str] = None
         # >0 while generating a closure body / a for-loop body
         self._closure_depth = 0
         self._for_depth = 0
@@ -644,6 +702,7 @@ class AgoCodeGenerator:
         self.emit_raw("    unary_minus, unary_plus,")
         self.emit_raw("    get, set, inseri, removium, validate_list_type, into_iter,")
         self.emit_raw("    get_field, set_field, put, validate_list, add_assign, OutputGuard, idiv, imod, int_range,")
+        self.emit_raw("    conform, fits, add_assign_as,")
         self.emit_raw("    dici, apertu, species, exei, aequalam, scribi, audies")
         self.emit_raw("};")
         self.emit_raw("use std::collections::HashMap;")
@@ -949,6 +1008,22 @@ class AgoCodeGenerator:
         self.emit_raw(f"fn {func_name}({param_str}) -> {return_type} {{")
         self.indent_level += 1
 
+        # Arguments are converted to the type of their parameter's ending.
+        for name in params:
+            target = conform_target(name)
+            if target is None or name in lambda_params:
+                continue
+            if name in mutated_params:
+                self.emit(f"let mut {name} = conform({name}, TargetType::{target});")
+            else:
+                # Converted copy only when needed; no Cow, so no drop check
+                # on the (common) fitting path.
+                self.emit(f"let __cv_{name};")
+                self.emit(
+                    f"let {name}: &AgoType = if fits({name}, TargetType::{target}) "
+                    f"{{ {name} }} else {{ __cv_{name} = {name}.as_type(TargetType::{target}); &__cv_{name} }};"
+                )
+
         # Clone parameters at function start if they're mutated
         # For safety, also track which params we've cloned so we use the right variable
 
@@ -967,6 +1042,8 @@ class AgoCodeGenerator:
         # Track if current function returns lambda (for use in return generation)
         old_returns_lambda = getattr(self, "_current_func_returns_lambda", False)
         self._current_func_returns_lambda = returns_lambda
+        old_return_target = self._return_target
+        self._return_target = None if returns_lambda else conform_target(func_name)
 
         # Process body
         old_in_function = self._in_function
@@ -987,6 +1064,7 @@ class AgoCodeGenerator:
         self._lambda_params = old_lambda_params
         self._ref_params = old_ref_params
         self._current_func_returns_lambda = old_returns_lambda
+        self._return_target = old_return_target
 
     def _parse_params(self, params_node: Any) -> list[str]:
         """Parse parameter list into variable names."""
@@ -1161,7 +1239,7 @@ class AgoCodeGenerator:
             elem_type = list_elem_types[new_suffix]
             expr = f'validate_list({self._ensure_owned(expr)}, "{elem_type}")'
 
-        self.emit(f"let mut {var_name} = {fast_value(expr)};")
+        self.emit(f"let mut {var_name} = {typed_value(expr, var_name)};")
         self.declared_vars.add(var_name)
 
     def _generate_reassignment(self, stmt: Any) -> None:
@@ -1236,9 +1314,13 @@ class AgoCodeGenerator:
                     fast = fast_value(rhs[1:])
                     if fast != rhs[1:]:
                         rhs = f"&{fast}"
-                self.emit(f"add_assign(&mut {var_name}, {rhs});")
+                target = conform_target(var_name)
+                if target is not None:
+                    self.emit(f"add_assign_as(&mut {var_name}, {rhs}, TargetType::{target});")
+                else:
+                    self.emit(f"add_assign(&mut {var_name}, {rhs});")
                 return
-            self.emit(f"{var_name} = {fast_value(expr)};")
+            self.emit(f"{var_name} = {typed_value(expr, var_name)};")
 
     def _generate_indexing(self, index_node: Any) -> str:
         """Generate index expression."""
@@ -1293,12 +1375,12 @@ class AgoCodeGenerator:
             expr = self._generate_expr(value)
             # Return needs an owned value
             expr = self._move_out(self._ensure_owned(expr))
-            self.emit(f"return {fast_value(expr)};")
+            self.emit(f"return {fast_value(expr, (lambda e, t=self._return_target: conform_expr(e, t)) if self._return_target else None)};")
         elif d.get("value"):
             expr = self._generate_expr(d["value"])
             # Return needs an owned value
             expr = self._move_out(self._ensure_owned(expr))
-            self.emit(f"return {fast_value(expr)};")
+            self.emit(f"return {fast_value(expr, (lambda e, t=self._return_target: conform_expr(e, t)) if self._return_target else None)};")
         else:
             self.emit("return AgoType::Null;")
 
@@ -1397,6 +1479,9 @@ class AgoCodeGenerator:
         else:
             self.emit(f"for {iterator} in into_iter(&{iterable_expr}) {{")
             self.indent_level += 1
+            target = conform_target(iterator)
+            if target is not None:
+                self.emit(f"let {iterator} = conform({iterator}, TargetType::{target});")
         self.declared_vars.add(iterator)
         
         # Track this as a loop iterator (needs cloning when passed to lambdas)
@@ -2174,7 +2259,9 @@ class AgoCodeGenerator:
         old_indent = self.indent_level
         old_declared = self.declared_vars.copy()
         old_in_lambda = getattr(self, "_in_id_lambda", False)
-        
+        old_return_target = self._return_target
+        self._return_target = None
+
         # Set up for lambda body generation
         self.output_lines = []
         self.indent_level = 0
@@ -2183,7 +2270,8 @@ class AgoCodeGenerator:
         if params:
             # Explicit params - unpack from args array
             for i, p in enumerate(params):
-                self.emit(f"let {p} = args.get({i}).cloned().unwrap_or(AgoType::Null);")
+                arg = f"args.get({i}).cloned().unwrap_or(AgoType::Null)"
+                self.emit(f"let {p} = {conform_expr(arg, conform_target(p))};")
                 self.declared_vars.add(p)
             self._in_id_lambda = False
         else:
@@ -2206,6 +2294,7 @@ class AgoCodeGenerator:
         self.indent_level = old_indent
         self.declared_vars = old_declared
         self._in_id_lambda = old_in_lambda
+        self._return_target = old_return_target
         self._closure_depth -= 1
         
         # Build the inline move closure

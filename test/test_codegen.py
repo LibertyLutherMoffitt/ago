@@ -1529,3 +1529,80 @@ dici(nes)
 dici(mes)
 """
         assert compile_and_run(src).split() == ["1", "1"]
+
+
+class TestConversionAtTypedNames:
+    """Values entering a name with a type ending are converted to that type."""
+
+    def test_by_reference_parameter(self):
+        out = compile_and_run("""
+des dupla(na) {
+    redeo na * 2
+}
+bium := 2.7
+dici(duples(bium))
+""")
+        assert out.strip() == "4"
+
+    def test_mutated_parameter(self):
+        out = compile_and_run("""
+des incra(na) {
+    na = na + 1
+    redeo na
+}
+bium := 2.7
+dici(incres(bium))
+""")
+        assert out.strip() == "3"
+
+    def test_return_value(self):
+        out = compile_and_run("""
+des mediaae(xium) {
+    redeo xium
+}
+dici(species(mediaae(7)))
+""")
+        assert out.strip() == "Float"
+
+    def test_declaration_and_reassignment(self):
+        out = compile_and_run("""
+bium := 2.7
+ka := bium
+dici(kes)
+ka = bium
+dici(kes)
+ka = ka + bium
+dici(kes)
+""")
+        assert out.split() == ["2", "2", "4"]
+
+    def test_loop_variable(self):
+        out = compile_and_run("""
+pro ja in [1.9, "3"] {
+    dici(jes)
+}
+""")
+        assert out.split() == ["1", "3"]
+
+    def test_lambda_parameter(self):
+        out = compile_and_run("""
+fo := des (xa) { redeo xa + 1 }
+dici(fo(4.5).es())
+""")
+        assert out.strip() == "5"
+
+    def test_inanis_is_not_converted(self):
+        out = compile_and_run("""
+na := [1, 2].invena(9)
+dici((na == inanis).es())
+""", include_prelude=True)
+        assert out.strip() == "true"
+
+    def test_impossible_conversion_is_a_runtime_error(self):
+        out = compile_and_run("""
+dici("a")
+wium := "s"
+wa := wium
+dici("b")
+""")
+        assert out.strip() == "a"

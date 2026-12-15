@@ -234,6 +234,30 @@ pub fn add_assign(target: &mut AgoType, right: &AgoType) {
     }
 }
 
+/// `add_assign` into a typed name: only the general (type-changing) arm
+/// needs converting back to the name's type, so the fast arms stay as-is.
+#[inline]
+pub fn add_assign_as(target: &mut AgoType, right: &AgoType, t: crate::types::TargetType) {
+    match (&mut *target, right) {
+        (AgoType::Int(a), AgoType::Int(b)) => *a += *b,
+        (AgoType::Float(a), AgoType::Float(b)) => *a += *b,
+        (AgoType::Float(a), AgoType::Int(b)) => *a += *b as f64,
+        (AgoType::String(a), AgoType::String(b)) => a.push_str(b),
+        (AgoType::IntList(a), AgoType::IntList(b)) => a.extend_from_slice(b),
+        (AgoType::FloatList(a), AgoType::FloatList(b)) => a.extend_from_slice(b),
+        (AgoType::BoolList(a), AgoType::BoolList(b)) => a.extend_from_slice(b),
+        (AgoType::StringList(a), AgoType::StringList(b)) => a.extend_from_slice(b),
+        (AgoType::ListAny(a), AgoType::ListAny(b)) => a.extend_from_slice(b),
+        _ => add_assign_as_slow(target, right, t),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn add_assign_as_slow(target: &mut AgoType, right: &AgoType, t: crate::types::TargetType) {
+    *target = crate::casting::conform(add(target, right), t);
+}
+
 comparison_op!(greater_than, >);
 comparison_op!(greater_equal, >=);
 comparison_op!(less_than, <);
