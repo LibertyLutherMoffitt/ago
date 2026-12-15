@@ -2,6 +2,14 @@ use crate::types::{AgoRange, AgoType};
 
 // --- Operator Functions ---
 
+/// Type-error panic kept out of line so inlined operator fast paths stay
+/// small (the formatting machinery is not duplicated into every caller).
+#[cold]
+#[inline(never)]
+fn type_panic(what: &str, left: &AgoType, right: &AgoType) -> ! {
+    panic!("{} {:?} and {:?}", what, left, right)
+}
+
 macro_rules! numeric_op {
     ($name:ident, $op:tt) => {
         #[inline]
@@ -11,7 +19,7 @@ macro_rules! numeric_op {
                 (AgoType::Float(a), AgoType::Int(b)) => AgoType::Float(a $op (*b as f64)),
                 (AgoType::Int(a), AgoType::Float(b)) => AgoType::Float((*a as f64) $op b),
                 (AgoType::Int(a), AgoType::Int(b)) => AgoType::Int(a $op b),
-                _ => panic!("Cannot perform numeric operation on {:?} and {:?}", left, right),
+                _ => type_panic("Cannot perform numeric operation on", left, right),
             }
         }
     };
@@ -38,7 +46,7 @@ macro_rules! comparison_op {
                 (AgoType::Int(a), AgoType::Float(b)) => &(*a as f64) $op b,
                 (AgoType::Int(a), AgoType::Int(b)) => a $op b,
                 (AgoType::String(a), AgoType::String(b)) => a $op b,
-                _ => panic!("Cannot perform comparison on {:?} and {:?}", left, right),
+                _ => type_panic("Cannot perform comparison on", left, right),
             };
             AgoType::Bool(result)
         }
@@ -177,7 +185,7 @@ macro_rules! int_div_op {
                 (AgoType::Float(a), AgoType::Float(b)) => AgoType::Float(a $op b),
                 (AgoType::Float(a), AgoType::Int(b)) => AgoType::Float(a $op (*b as f64)),
                 (AgoType::Int(a), AgoType::Float(b)) => AgoType::Float((*a as f64) $op b),
-                _ => panic!("Cannot perform numeric operation on {:?} and {:?}", left, right),
+                _ => type_panic("Cannot perform numeric operation on", left, right),
             }
         }
     };
