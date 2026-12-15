@@ -4,4 +4,5 @@ pro ia in 0.<1000000 {
     pu["xa"] = pu.xa + pu.ya
     pu["ya"] = ia % 3
 }
-dici(pu.xes)
+ra := pu.xa
+dici(res)

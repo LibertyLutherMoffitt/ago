@@ -269,7 +269,7 @@ fn test_get_wrong_index_type_for_list() {
 fn test_set() {
     // List
     let mut list = AgoType::IntList(vec![10, 20, 30]);
-    set(&mut list, &AgoType::Int(1), AgoType::Int(99));
+    set(&mut list, &AgoType::Int(1), &AgoType::Int(99));
     assert_eq!(list, AgoType::IntList(vec![10, 99, 30]));
 
     // Struct (update existing)
@@ -277,7 +277,7 @@ fn test_set() {
     set(
         &mut s1,
         &AgoType::String("b".to_string()),
-        AgoType::String("world".to_string()),
+        &AgoType::String("world".to_string()),
     );
     assert_eq!(
         get(&s1, &AgoType::String("b".to_string())),
@@ -289,7 +289,7 @@ fn test_set() {
     set(
         &mut s2,
         &AgoType::String("c".to_string()),
-        AgoType::Int(100),
+        &AgoType::Int(100),
     );
     assert_eq!(
         get(&s2, &AgoType::String("c".to_string())),
@@ -301,7 +301,7 @@ fn test_set() {
 #[should_panic]
 fn test_set_list_wrong_value_type() {
     let mut list = AgoType::IntList(vec![10]);
-    set(&mut list, &AgoType::Int(0), AgoType::Float(1.0));
+    set(&mut list, &AgoType::Int(0), &AgoType::Float(1.0));
 }
 
 #[test]

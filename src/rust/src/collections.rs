@@ -327,6 +327,69 @@ pub fn removium(coll: &mut AgoType, key: &AgoType) -> AgoType {
 /// Validates that all elements in a ListAny match the expected element type.
 /// Used for runtime type checking when assigning to typed lists.
 pub fn validate_list_type(list: &AgoType, expected_elem: &str) -> AgoType {
+    check_list_elems(list, expected_elem);
+    list.clone()
+}
+
+// --- Allocation-free / move-based fast paths used by generated code -------
+
+/// `s.field` / `s["field"]` with a literal key: no String allocation for
+/// the key on the hot path.
+#[inline]
+pub fn get_field(coll: &AgoType, key: &str) -> AgoType {
+    match coll {
+        AgoType::Struct(map) => match map.get(key) {
+            Some(v) => v.clone(),
+            None => panic!("Key not found: {}", key),
+        },
+        other => get(other, &AgoType::String(key.to_string())),
+    }
+}
+
+/// `s["field"] = v` with a literal key; `value` is moved in.
+#[inline]
+pub fn set_field(coll: &mut AgoType, key: &str, value: AgoType) {
+    match coll {
+        AgoType::Struct(map) => {
+            if let Some(slot) = map.get_mut(key) {
+                *slot = value;
+            } else {
+                map.insert(key.to_string(), value);
+            }
+        }
+        other => set(other, &AgoType::String(key.to_string()), &value),
+    }
+}
+
+/// `coll[n] = value` with `value` moved in (no clone of the element).
+#[inline]
+pub fn put(coll: &mut AgoType, n: &AgoType, value: AgoType) {
+    match (coll, n) {
+        (AgoType::ListAny(list), AgoType::Int(index)) => {
+            let idx = *index as usize;
+            match list.get_mut(idx) {
+                Some(elem) => *elem = value,
+                None => panic!("Index out of bounds: {}", idx),
+            }
+        }
+        (AgoType::Struct(map), AgoType::String(key)) => {
+            map.insert(key.clone(), value);
+        }
+        (coll, n) => set(coll, n, &value),
+    }
+}
+
+/// Owned variant of `validate_list_type`: list literals are temporaries,
+/// so they are checked and passed through without being copied.
+pub fn validate_list(list: AgoType, expected_elem: &str) -> AgoType {
+    if matches!(list, AgoType::ListAny(_)) {
+        // Reuse the checking logic; on success the original is returned.
+        check_list_elems(&list, expected_elem);
+    }
+    list
+}
+
+fn check_list_elems(list: &AgoType, expected_elem: &str) {
     if let AgoType::ListAny(items) = list {
         for (i, item) in items.iter().enumerate() {
             let actual_type = match item {
@@ -343,12 +406,8 @@ pub fn validate_list_type(list: &AgoType, expected_elem: &str) -> AgoType {
                 AgoType::Range(_) => "range",
                 AgoType::Null => "null",
             };
-
-            // Check if types match
-            let matches = actual_type == expected_elem
-                // Allow int in float list (widening)
-                || (actual_type == "int" && expected_elem == "float");
-
+            let matches =
+                actual_type == expected_elem || (actual_type == "int" && expected_elem == "float");
             if !matches {
                 panic!(
                     "List element {} has type '{}', but list expects '{}' elements",
@@ -357,5 +416,4 @@ pub fn validate_list_type(list: &AgoType, expected_elem: &str) -> AgoType {
             }
         }
     }
-    list.clone()
 }

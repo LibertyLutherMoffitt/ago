@@ -86,7 +86,12 @@ pub fn add(left: &AgoType, right: &AgoType) -> AgoType {
         (AgoType::Int(a), AgoType::Int(b)) => AgoType::Int(a + b),
 
         // String concat
-        (AgoType::String(a), AgoType::String(b)) => AgoType::String(format!("{}{}", a, b)),
+        (AgoType::String(a), AgoType::String(b)) => {
+            let mut s = String::with_capacity(a.len() + b.len());
+            s.push_str(a);
+            s.push_str(b);
+            AgoType::String(s)
+        }
 
         // List concat
         (AgoType::IntList(a), AgoType::IntList(b)) => {
@@ -121,8 +126,51 @@ pub fn add(left: &AgoType, right: &AgoType) -> AgoType {
 
 numeric_op!(subtract, -);
 numeric_op!(multiply, *);
-numeric_op!(divide, /);
-numeric_op!(modulo, %);
+/// i128 division is a library call (~10x slower than i64); most values fit
+/// in i64, so divide there when that is exact.  i64::MIN / -1 overflows i64
+/// but not i128, so it takes the slow path.
+macro_rules! int_div_op {
+    ($name:ident, $op:tt) => {
+        #[inline]
+        pub fn $name(left: &AgoType, right: &AgoType) -> AgoType {
+            match (left, right) {
+                (AgoType::Int(a), AgoType::Int(b)) => {
+                    if let (Ok(x), Ok(y)) = (i64::try_from(*a), i64::try_from(*b)) {
+                        if y != 0 && !(x == i64::MIN && y == -1) {
+                            return AgoType::Int((x $op y) as i128);
+                        }
+                    }
+                    AgoType::Int(a $op b)
+                }
+                (AgoType::Float(a), AgoType::Float(b)) => AgoType::Float(a $op b),
+                (AgoType::Float(a), AgoType::Int(b)) => AgoType::Float(a $op (*b as f64)),
+                (AgoType::Int(a), AgoType::Float(b)) => AgoType::Float((*a as f64) $op b),
+                _ => panic!("Cannot perform numeric operation on {:?} and {:?}", left, right),
+            }
+        }
+    };
+}
+
+int_div_op!(divide, /);
+int_div_op!(modulo, %);
+
+/// `target = target + right`, in place.  Strings and lists are appended to
+/// instead of rebuilt, so accumulating loops are linear, not quadratic.
+#[inline]
+pub fn add_assign(target: &mut AgoType, right: &AgoType) {
+    match (&mut *target, right) {
+        (AgoType::Int(a), AgoType::Int(b)) => *a += *b,
+        (AgoType::Float(a), AgoType::Float(b)) => *a += *b,
+        (AgoType::Float(a), AgoType::Int(b)) => *a += *b as f64,
+        (AgoType::String(a), AgoType::String(b)) => a.push_str(b),
+        (AgoType::IntList(a), AgoType::IntList(b)) => a.extend_from_slice(b),
+        (AgoType::FloatList(a), AgoType::FloatList(b)) => a.extend_from_slice(b),
+        (AgoType::BoolList(a), AgoType::BoolList(b)) => a.extend_from_slice(b),
+        (AgoType::StringList(a), AgoType::StringList(b)) => a.extend_from_slice(b),
+        (AgoType::ListAny(a), AgoType::ListAny(b)) => a.extend_from_slice(b),
+        _ => *target = add(target, right),
+    }
+}
 
 comparison_op!(greater_than, >);
 comparison_op!(greater_equal, >=);

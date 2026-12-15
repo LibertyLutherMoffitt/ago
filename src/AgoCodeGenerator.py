@@ -85,6 +85,36 @@ MUTATING_STDLIB_FUNCTIONS = {
 }
 
 
+_STR_KEY = re.compile(r'^AgoType::String\(("(?:[^"\\]|\\.)*")\.to_string\(\)\)$')
+_GET_STR_KEY = re.compile(
+    r'\bget\(&([A-Za-z_][A-Za-z_0-9]*), &AgoType::String\(("(?:[^"\\]|\\.)*")\.to_string\(\)\)\)'
+)
+
+
+def _closes_at_end(expr: str, open_idx: int) -> bool:
+    """True if the '(' at open_idx is closed by the last character of expr.
+
+    Skips over Rust string/char literals so parentheses inside them don't count.
+    """
+    depth = 0
+    i = open_idx
+    n = len(expr)
+    while i < n:
+        ch = expr[i]
+        if ch == '"':
+            i += 1
+            while i < n and expr[i] != '"':
+                i += 2 if expr[i] == "\\" else 1
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i == n - 1
+        i += 1
+    return False
+
+
 def get_suffix_and_stem(name: str) -> tuple[Optional[str], Optional[str]]:
     """Get the type suffix and stem from a variable name."""
     for ending in ENDINGS_BY_LENGTH:
@@ -359,6 +389,7 @@ class AgoCodeGenerator:
         self.emit_raw("")
         self.emit_raw("fn main() {")
         self.indent_level += 1
+        self.emit("let _ago_out = OutputGuard;")
 
         # Process the AST
         self._process_principio(ast)
@@ -367,7 +398,9 @@ class AgoCodeGenerator:
         self.emit_raw("}")
 
         self._tree_shake()
-        return "\n".join(self.output_lines)
+        code = "\n".join(self.output_lines)
+        # s["key"] on a plain variable: look the key up without allocating it
+        return _GET_STR_KEY.sub(r"get_field(&\1, \2)", code)
 
     def _tree_shake(self) -> None:
         """Drop functions that are never referenced from main.
@@ -675,6 +708,7 @@ class AgoCodeGenerator:
         self.emit_raw("    slice, sliceto, contains, elvis,")
         self.emit_raw("    unary_minus, unary_plus,")
         self.emit_raw("    get, set, inseri, removium, validate_list_type, into_iter,")
+        self.emit_raw("    get_field, set_field, put, validate_list, add_assign, OutputGuard,")
         self.emit_raw("    dici, apertu, species, exei, aequalam, scribi, audies")
         self.emit_raw("};")
         self.emit_raw("use std::collections::HashMap;")
@@ -1203,7 +1237,7 @@ class AgoCodeGenerator:
         }
         if new_suffix in list_elem_types:
             elem_type = list_elem_types[new_suffix]
-            expr = f'validate_list_type({self._make_ref(expr)}, "{elem_type}")'
+            expr = f'validate_list({self._ensure_owned(expr)}, "{elem_type}")'
 
         self.emit(f"let mut {var_name} = {expr};")
         self.declared_vars.add(var_name)
@@ -1231,7 +1265,11 @@ class AgoCodeGenerator:
             if len(index) == 1:
                 # Single index: var[idx] = value
                 idx_expr = self._generate_indexing(index[0])
-                self.emit(f"set(&mut {var_name}, {self._make_ref(idx_expr)}, &{temp_val});")
+                lit = _STR_KEY.match(idx_expr)
+                if lit:
+                    self.emit(f"set_field(&mut {var_name}, {lit.group(1)}, {temp_val});")
+                else:
+                    self.emit(f"put(&mut {var_name}, {self._make_ref(idx_expr)}, {temp_val});")
             else:
                 # Multiple indices: var[idx1][idx2]... = value
                 # Strategy: get each nested container, modify innermost, set back up the chain
@@ -1265,12 +1303,14 @@ class AgoCodeGenerator:
             # Safe when x occurs exactly once in the RHS (it is overwritten
             # right after the call, and nothing else can observe the hole).
             cloned = f"{var_name}.clone()"
-            if (
-                cloned in expr
-                and expr != cloned
-                and len(re.findall(rf"\b{re.escape(var_name)}\b", expr)) == 1
-            ):
+            uses = len(re.findall(rf"\b{re.escape(var_name)}\b", expr))
+            if cloned in expr and expr != cloned and uses == 1:
                 expr = expr.replace(cloned, f"std::mem::take(&mut {var_name})")
+            # `x = add(&x, rhs)` -> append in place (linear string building)
+            head = f"add(&{var_name}, "
+            if uses == 1 and expr.startswith(head) and _closes_at_end(expr, 3):
+                self.emit(f"add_assign(&mut {var_name}, {expr[len(head):-1]});")
+                return
             self.emit(f"{var_name} = {expr};")
 
     def _generate_indexing(self, index_node: Any) -> str:
@@ -1789,7 +1829,7 @@ class AgoCodeGenerator:
                             elif sub_d.get("field"):
                                 # Field access - generate struct field access
                                 field_name = str(sub_d["field"])
-                                result = f'get(&{result}, &AgoType::String("{field_name}".to_string()))'
+                                result = f'get_field(&{result}, "{field_name}")'
                                 continue
                             func_name = sub_d.get("func")
                             if func_name:
@@ -2262,7 +2302,7 @@ class AgoCodeGenerator:
                     # If it's a string literal, it will have quotes - strip them
                     if field_name_str.startswith('"') and field_name_str.endswith('"'):
                         field_name_str = field_name_str[1:-1]
-                    result = f'get(&{result}, &AgoType::String("{field_name_str}".to_string()))'
+                    result = f'get_field(&{result}, "{field_name_str}")'
         
         return result
 
@@ -2401,7 +2441,7 @@ class AgoCodeGenerator:
                     elif method_d.get("field"):
                         # Field access - generate struct field access
                         field_name = str(method_d["field"])
-                        result = f'get(&{result}, &AgoType::String("{field_name}".to_string()))'
+                        result = f'get_field(&{result}, "{field_name}")'
                         continue
                     func_name = method_d.get("func")
                     if func_name:
@@ -2584,7 +2624,7 @@ class AgoCodeGenerator:
                         key = field_name  # Already quoted
                     else:
                         key = f'"{field_name}"'
-                    result = f"get(&{result}, &AgoType::String({key}.to_string()))"
+                    result = f"get_field(&{result}, {key})"
 
         return result
 
