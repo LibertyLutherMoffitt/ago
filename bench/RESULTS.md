@@ -112,3 +112,43 @@ call had cost the sieve 30%, so list literals skip it.
   panic on division by zero.
   It also found a pre-existing bug: `x et flagam` moved `flagam`, which failed
   to compile inside loops. That is fixed.
+
+### Every valid program compiles
+
+- `bench/compile_all.py` builds every Ago program in the repository: the parser
+  corpus, programs embedded in tests, README and docs code blocks, and the
+  example programs. Of 391 programs, 97 are rejected by the checker (most are
+  deliberate error cases), and all 294 valid ones build. It began with 5
+  valid programs that failed to build.
+- `bench/fuzz_compile.py` generates random programs across the language:
+  functions (including `-o` functions returning lambdas and lambda
+  parameters), multi-statement lambdas that capture and assign, lists,
+  nested lists, structs, strings, casts by ending, method-call syntax, prelude
+  functions, `si`/`aluid`, `pro`, `dum`, `frio`/`pergo`/`omitto`, and deeply
+  nested expressions. The final runs used three seeds: 700 programs, of which
+  670 were valid, and every valid one compiled. Earlier runs found these bugs,
+  all fixed and covered by tests:
+  - **Ownership:** list and struct literals, and arguments to lambda calls,
+    could move locals or `&AgoType` params.
+  - **Floats:** `.5` and `-.1` were invalid Rust floats.
+  - **Lambdas:**
+    - `ida` / `ides` did not work in single-param lambdas.
+    - A by-reference parameter captured by a closure was not owned.
+    - Whether a function returned a lambda was guessed from its body; it
+      now comes from the `-o` name ending.
+    - `-o` arguments were passed as `&Rc`.
+  - **Assignment:** assigned loop variables, lambda params and captures
+    were bound without `mut`. Captures are by value, so a lambda changes
+    its own per-call copy.
+  - **Borrows:** `x[f(x)] = v` conflicted; looping over a list that the body
+    mutates now iterates a snapshot.
+  - **Hang:** the AST shares subtrees, so the mutation and capture scans were
+    2^depth. One 70-line program kept the compiler busy for more than 14
+    minutes; it now takes 0.15 s. Expressions nested deeper than about 35
+    levels also hit Python's recursion limit.
+  - **Checker:** it never checked a plain `aluid { }` body. Method-call
+    syntax skipped argument checks. Every call was typed `Any`, because the
+    new parser's call shape wasn't recognised.
+- When the generated Rust does fail to build, `ago` now says this is a
+  compiler bug to report, rather than showing raw rustc errors as if they
+  were the user's.

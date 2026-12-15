@@ -655,8 +655,8 @@ class AgoSemanticChecker:
     def _infer_call_type(self, call_node: Any) -> str:
         """Infer return type of a function call."""
         d = to_dict(call_node)
-        # call_stmt has structure: {recv, first, chain}
-        first = d.get("first")
+        # A call is {func, args}; older trees wrap it as {recv, first, chain}
+        first = d if d.get("func") is not None else d.get("first")
         if first:
             first_d = to_dict(first)
             # chain_elem wraps nodotcall_stmt with 'call:' key, so unwrap it
@@ -1070,6 +1070,8 @@ class AgoSemanticChecker:
         if op in ("+", "-", "*", "/", "%"):
             if op == "+" and (left_type == "string" or right_type == "string"):
                 return "string"
+            if op == "+" and (left_type in ("Any", "unknown") or right_type in ("Any", "unknown")):
+                return "Any"  # may be string concatenation
 
             if left_type not in NUMERIC_TYPES and left_type not in ("Any", "unknown"):
                 self.report_error(

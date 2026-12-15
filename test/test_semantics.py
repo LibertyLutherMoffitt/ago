@@ -796,3 +796,22 @@ des makeo() {
     errors = run_semantics(src)
     assert len(errors) == 1
     assert "no return statement" in str(errors[0])
+
+
+def test_call_result_type_comes_from_function_name():
+    """A call's type is its function's ending, so `+` with it is checked."""
+    src = """
+des nomes() {
+    redeo "n"
+}
+des listuum() {
+    redeo [1]
+}
+xes := nomes() + 1
+ya := 1 + listuum()
+za := nomes()
+"""
+    errors = [str(e) for e in run_semantics(src)]
+    assert not any("'xes'" in e for e in errors)  # string + int is a string
+    assert any("'list_any' is not a numeric type" in e for e in errors)
+    assert any("'za'" in e and "string" in e for e in errors)

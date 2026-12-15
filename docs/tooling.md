@@ -10,6 +10,9 @@
 | `ago vscode [--editor code\|codium\|cursor\|code-insiders] [--vsix out.vsix] [--uninstall]` | Install the VS Code extension: highlighting, snippets, live diagnostics, hover help for keywords and type endings, an outline, and Run / Check / Show Rust commands. |
 | `python3 bench/run.py --base REF` | A/B benchmark two git refs (front end, build, runtime). |
 | `python3 bench/native/compare.py` | Compare Ago with hand-written Python and Rust. |
+| `python3 bench/compile_all.py` | Build every Ago program in the repo (corpus, tests, README/docs, examples) and list any the checker accepts whose Rust fails to build. |
+| `python3 bench/fuzz_compile.py [-n N] [--seed S]` | Generate random programs over the whole language and build those the checker accepts; a valid program that fails to build is a compiler bug. |
+| `python3 bench/ab_native.py`, `bench/fuzz_native.py` | Differential tests: native typed locals on vs off must behave identically. |
 
 ## Suggested next tools, roughly by value per effort
 

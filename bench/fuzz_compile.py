@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 SCALAR = {"int": "a", "float": "ae", "bool": "am", "str": "es"}
 LISTS = {"intlist": "aem", "floatlist": "arum", "boollist": "as", "strlist": "erum", "anylist": "uum"}
-OTHER = {"struct": "u", "any": "ium", "range": "e", "func": "o"}
+OTHER = {"struct": "u", "any": "ium", "range": "e", "func": "o", "null": "i"}
 ENDING = {**SCALAR, **LISTS, **OTHER}
 ELEM = {"intlist": "int", "floatlist": "float", "boollist": "bool", "strlist": "str", "anylist": "any"}
 
@@ -70,8 +70,8 @@ class Gen:
     def vars_of(self, typ):
         return [n for n, t in self.scope.all() if t == typ]
 
-    def any_var(self, types):
-        vs = [(n, t) for n, t in self.scope.all() if t in types]
+    def any_var(self, types, assignable=False):
+        vs = [(n, t) for n, t in self.scope.all() if t in types and not (assignable and n == "id")]
         return self.r.choice(vs) if vs else (None, None)
 
     # -- expressions ----------------------------------------------------------
@@ -90,7 +90,8 @@ class Gen:
             et = ELEM[typ]
             k = r.randint(0, 3) if d < 4 else 0
             if et == "any":
-                return "[" + ", ".join(self.expr(r.choice(["int", "str", "float", "bool"]), sub) for _ in range(k)) + "]"
+                kinds = ["int", "str", "float", "bool", "intlist", "anylist", "struct"]
+                return "[" + ", ".join(self.expr(r.choice(kinds), sub) for _ in range(k)) + "]"
             return "[" + ", ".join(self.expr(et, sub) for _ in range(k)) + "]"
         if typ == "struct":
             fields = []
@@ -105,6 +106,8 @@ class Gen:
             return self.expr(r.choice(["int", "str", "float", "bool", "intlist"]), sub)
         if typ == "func":
             return self.lambda_expr(d=sub)
+        if typ == "anylist" and False:
+            pass
         return "inanis"
 
     def cast_ref(self, typ):
@@ -158,7 +161,7 @@ class Gen:
                 if lv:
                     opts.append(lambda lv=lv: f"{r.choice(lv)}[{self.expr('int', d + 1)}]")
             if typ == "bool":
-                opts += [lambda t=t: f"{self.sub(t, d + 1)} {r.choice(['<', '<=', '>', '>=', '=='])} {self.sub(t, d + 1)}"
+                opts += [lambda t=t: f"{self.sub(t, d + 1)} {r.choice(['<', '<=', '>', '>=', '==', '!=', 'est'])} {self.sub(t, d + 1)}"
                          for t in ("int", "float")]
                 opts.append(lambda: f"{self.sub('bool', d + 1)} {r.choice(['et', 'vel'])} {self.sub('bool', d + 1)}")
                 opts.append(lambda: f"non {self.wrap(self.expr('bool', d + 1))}")
@@ -167,6 +170,9 @@ class Gen:
             if typ == "str":
                 opts += [lambda: f"{self.sub('str', d + 1)} + {self.sub(r.choice(['str', 'int']), d + 1)}"] * 2
                 opts.append(lambda: f"{self.wrap(self.expr(r.choice(['int', 'float', 'bool', 'intlist']), d + 1))}.es()")
+                stv = self.vars_of("str")
+                if stv:
+                    opts.append(lambda stv=stv: f"{r.choice(stv)}[{self.expr('int', d + 1)}]")
                 sv = self.vars_of("strlist")
                 if sv:
                     opts.append(lambda sv=sv: f"{r.choice(sv)}[{self.expr('int', d + 1)}]")
@@ -193,6 +199,9 @@ class Gen:
                 if sv:
                     opts.append(lambda sv=sv: f"{r.choice(sv)}[{self.expr('str', d + 1)}]")
             if typ in SCALAR:
+                sv = self.vars_of("struct")
+                if sv:
+                    opts.append(lambda sv=sv: f"{r.choice(sv)}.{self.stem()}{SCALAR[typ]}")
                 opts.append(lambda: f"{self.sub('bool', d + 1)} ? {self.sub(typ, d + 1)} : {self.sub(typ, d + 1)}")
                 opts.append(lambda: f"{self.sub(typ, d + 1)} ?: {self.sub(typ, d + 1)}")
             if typ == "func":
@@ -260,7 +269,7 @@ class Gen:
             e = self.expr(t)
             self.emit(f"{self.declare(t)} := {e}")
         elif c < 0.42:
-            n, t = self.any_var([t for t in ENDING if t != "func"])
+            n, t = self.any_var([t for t in ENDING if t != "func"], assignable=True)
             if n:
                 self.emit(f"{n} = {self.expr(t)}")
         elif c < 0.5:
@@ -268,7 +277,9 @@ class Gen:
             if n:
                 et = ELEM[t] if ELEM[t] != "any" else r.choice(["int", "str"])
                 k = r.choice(["idx", "inseri", "removium"])
-                if k == "idx":
+                if k == "idx" and t == "anylist" and r.random() < 0.4:
+                    self.emit(f"{n}[{self.expr('int')}][{self.expr('int')}] = {self.expr(et)}")
+                elif k == "idx":
                     self.emit(f"{n}[{self.expr('int')}] = {self.expr(et)}")
                 elif k == "inseri":
                     self.emit(f"{n}.inseri({self.expr('int')}, {self.expr(et)})")
@@ -326,6 +337,8 @@ class Gen:
             cl = self.call(r.choice([f[1] for f in self.funcs]), 1)
             if cl:
                 self.emit(cl)
+        elif c < 0.92:
+            self.emit("omitto")
         elif c < 0.95:
             fv = self.vars_of("func")
             if fv:
