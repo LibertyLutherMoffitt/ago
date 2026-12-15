@@ -353,7 +353,12 @@ def compile_rust(
         )
 
         if result.returncode != 0:
-            print_error("compilation failed")
+            # The checker accepted the program, so this is an Ago bug.
+            print_error(
+                "compilation failed: the generated Rust did not build. This is a "
+                "bug in the Ago compiler, not in your program; please report it "
+                "with this .ago file (rerun with --verbose for the full rustc output)."
+            )
             # Filter out common warnings for cleaner output
             stderr = result.stderr
             if not verbose:

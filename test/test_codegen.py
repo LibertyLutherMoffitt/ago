@@ -1702,3 +1702,125 @@ si non okam vel ka == 0 {
 """
         assert "__nb_okam" in rust_of(src)
         assert compile_and_run(src).split() == ["true", "yes"]
+
+
+class TestValidProgramsCompile:
+    """Valid programs found by bench/fuzz_compile.py whose Rust did not build."""
+
+    def test_literals_take_ownership(self):
+        # list/struct literals of locals and by-reference params, `.5`/`-.1`
+        src = """
+des parerum(xes, yes) {
+    su := {aes: xes, bes: yes}
+    redeo [xes, yes]
+}
+dici(parerum("p", "q")[1])
+na := 1
+luum := [na, na]
+dici(luum.es())
+dici((-.1 + .5).es())
+"""
+        assert compile_and_run(src).split() == ["q", "1", "1", "0.4"]
+
+    def test_lambda_id_alias_and_captured_param(self):
+        # `ida` names a single parameter; a captured by-reference parameter
+        # is an owned clone inside the closure
+        src = """
+fo := des (xa) { redeo ida + 1 }
+dici(fo(4).es())
+des facio(na) {
+    go := des (xa) { redeo xa + na }
+    redeo go
+}
+ho := facio(3)
+dici(ho(4).es())
+des listuum(na) {
+    fo := des (xa) { redeo xa }
+    redeo [na, fo(na)]
+}
+dici(listuum(7)[1].es())
+"""
+        assert compile_and_run(src).split() == ["5", "7", "7"]
+
+    def test_assigning_loop_vars_params_and_captures(self):
+        src = """
+na := 5
+fo := des (xa) {
+    na = na + xa
+    xa = xa * 2
+    redeo na + xa
+}
+dici(fo(1).es())
+dici(na.es())
+pro ia in 0..1 {
+    ia = ia + 10
+    dici(ia.es())
+}
+pro ses in ["a"] {
+    ses = ses + "!"
+    dici(ses)
+}
+"""
+        assert compile_and_run(src).split() == ["8", "5", "10", "11", "a!"]
+
+    def test_index_that_reads_the_list(self):
+        src = """
+xaem := [1, 0, 5]
+xaem[xaem[1]] = 9
+dici(xaem[0].es())
+guum := [[0, 1], [2, 3]]
+guum[guum[0][1]][guum[0][0]] = 7
+dici(guum[1][0].es())
+"""
+        assert compile_and_run(src).split() == ["9", "7"]
+
+    def test_lambdas_flow_into_functions(self):
+        # a -o function returns a lambda (decided by its name, not its body);
+        # lambda values passed to -o parameters are Rc clones
+        src = """
+des applya(fo, xa) {
+    redeo fo(xa)
+}
+des duplo() {
+    go := des (xa) { redeo xa * 2 }
+    redeo go
+}
+ho := duplo()
+dici(applya(ho, 5).es())
+dici(applya(duplo(), 6).es())
+dici(applya(des (xa) { redeo xa + 1 }, 1).es())
+des listuum(na) {
+    fo := des (xa) { redeo xa }
+    redeo [na, fo(na)]
+}
+dici(listuum(3)[0].es())
+"""
+        assert compile_and_run(src).split() == ["10", "12", "2", "3"]
+
+    def test_mutating_the_iterated_list_and_captured_lists(self):
+        src = """
+xaem := [1, 2]
+pro ia in xaem {
+    xaem.inseri(0, ia)
+}
+dici(xaem[0].es())
+fo := des {
+    xaem.removium(0)
+    redeo xaem[0]
+}
+dici(fo(0).es())
+dici(xaem[0].es())
+"""
+        assert compile_and_run(src).split() == ["2", "1", "2"]
+
+    def test_deeply_nested_expression_generates_quickly(self):
+        # shared AST subtrees once made the mutation/capture scans 2^depth,
+        # and the parser hit Python's recursion limit past ~35 levels
+        import time
+        expr = "1"
+        for _ in range(60):
+            expr = f"(({expr}) + 1)"
+        src = f"fo := des {{\n    xa := {expr}\n    redeo xa\n}}\ndici(fo(0).es())\n"
+        start = time.perf_counter()
+        rust_of(src)
+        assert time.perf_counter() - start < 5

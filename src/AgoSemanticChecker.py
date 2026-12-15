@@ -218,6 +218,9 @@ class AgoSemanticChecker:
     def __init__(self):
         self.sym_table = SymbolTable()
         self.errors: list[SemanticError] = []
+        # method-call nodes already checked (id -> node; holding the node
+        # keeps its id from being reused)
+        self._validated_method_calls: dict[int, Any] = {}
         self.loop_depth: int = 0
         self.current_function: Optional[Symbol] = None
         # Track lambda context: None if not in lambda, else the Symbol for the lambda
@@ -701,7 +704,7 @@ class AgoSemanticChecker:
         if not isinstance(ops, (list, tuple)):
             ops = [ops] if ops else []
         
-        for op in ops:
+        for op_index, op in enumerate(ops):
             if op is None:
                 continue
             
@@ -755,6 +758,17 @@ class AgoSemanticChecker:
                         if func_name_str in ENDING_TO_TYPE:
                             current_type = ENDING_TO_TYPE[func_name_str]
                             continue
+                    # `recv.f(args)` is `f(recv, args)`: check the call with the
+                    # expression so far as argument 1 (once per call node: an
+                    # expression may be inferred more than once).
+                    if id(call_d) not in self._validated_method_calls:
+                        self._validated_method_calls[id(call_d)] = call_d
+                        target, _cast = self._find_function_by_stem(func_name_str)
+                        if target is not None and (
+                            target.category == "func" or target.type_t == "function"
+                        ):
+                            receiver = {"base": base, "ops": list(ops[:op_index])}
+                            self._validate_call_args(call_d, target, receiver=receiver)
                     # Look up function
                     sym = self.sym_table.get_symbol(func_name_str)
                     if sym and sym.category == "func" and sym.return_type:
@@ -1668,7 +1682,7 @@ class AgoSemanticChecker:
                     self.sym_table.decrement_scope()
 
         # Else block
-        else_frag = d.get("else_fragment")
+        else_frag = d.get("else_frag") or d.get("else_fragment")
         if else_frag:
             else_d = to_dict(else_frag)
             self.sym_table.increment_scope()

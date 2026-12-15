@@ -28,8 +28,13 @@ TatSu behaviours that are reproduced on purpose (the AST depends on them):
 from __future__ import annotations
 
 import re
+import sys
 from bisect import bisect_right
 from typing import Any, NamedTuple, Optional
+
+# Parser, checker and generator all recurse over the tree; deeply nested
+# expressions (dozens of parentheses) overflow Python's default limit of 1000.
+sys.setrecursionlimit(max(sys.getrecursionlimit(), 100_000))
 
 __all__ = ["AST", "AgoParser", "FailedParse", "KEYWORDS", "ParseInfo"]
 

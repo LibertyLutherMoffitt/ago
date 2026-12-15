@@ -192,6 +192,17 @@ _NATIVE_ENABLED = os.environ.get("AGO_NO_NATIVE", "") in ("", "0")
 _LIST_TARGETS = {"IntList", "FloatList", "BoolList", "StringList", "ListAny"}
 
 
+def _rust_float(text) -> str:
+    """A valid Rust f64 literal for an Ago float literal (`.5`, `-.1`, `1e400`)."""
+    v = float(str(text))
+    if v != v:
+        return "f64::NAN"
+    if v in (float("inf"), float("-inf")):
+        return "f64::INFINITY" if v > 0 else "f64::NEG_INFINITY"
+    r = repr(v)
+    return r if any(c in r for c in ".e") else r + ".0"
+
+
 def conform_target(name: str) -> Optional[str]:
     """TargetType a value stored in `name` is converted to, or None.
 
@@ -269,6 +280,7 @@ class AgoCodeGenerator:
         self.function_spans: list[tuple[str, int, int]] = []
         # func name -> per-parameter flag: taken by value (mutated in body)
         self.byval_params: dict[str, list[bool]] = {}
+        self.lambda_param_flags: dict[str, list[bool]] = {}
         # Return-value conversion target of the function being generated
         self._return_target: Optional[str] = None
         # >0 while generating a closure body / a for-loop body
@@ -474,9 +486,14 @@ class AgoCodeGenerator:
         ``x`` instead of copying it.
         """
         byval = self.byval_params.get(func, ())
+        lambdas = self.lambda_param_flags.get(func, ())
         out = []
         for i, arg in enumerate(args):
-            if i < len(byval) and byval[i]:
+            if i < len(lambdas) and lambdas[i]:
+                # -o parameters take an AgoLambda (an Rc) by value
+                owned = arg.endswith((")", "as AgoLambda", "as AgoLambda }"))
+                out.append(arg if owned else f"{arg}.clone()")
+            elif i < len(byval) and byval[i]:
                 out.append(self._ensure_owned(arg))
             else:
                 out.append(self._make_ref(arg))
@@ -798,16 +815,21 @@ class AgoCodeGenerator:
         self.emit_raw("use std::collections::HashMap;")
         self.emit_raw("use std::rc::Rc;")
 
-    def _collect_function_names(self, ast: Any) -> None:
+    def _collect_function_names(self, ast: Any, seen: Optional[set] = None) -> None:
         """Pre-pass: collect all user function names for stem resolution."""
         if ast is None:
             return
         if isinstance(ast, str):
             return
+        if seen is None:
+            seen = set()  # shared subtrees: visit each node once
         if isinstance(ast, (list, tuple)):
             for item in ast:
-                self._collect_function_names(item)
+                self._collect_function_names(item, seen)
             return
+        if id(ast) in seen:
+            return
+        seen.add(id(ast))
 
         d = to_dict(ast)
         # Method declaration: has name, params, body
@@ -818,11 +840,12 @@ class AgoCodeGenerator:
             plain = {p for p in params if not (len(p) > 1 and p.endswith("o"))}
             mutated = self._find_mutated_vars(d.get("body"), plain)
             self.byval_params[func_name] = [p in mutated for p in params]
+            self.lambda_param_flags[func_name] = [p not in plain for p in params]
         
         # Recurse into nested structures
         for key, val in d.items():
             if val is not None and key != "parseinfo":
-                self._collect_function_names(val)
+                self._collect_function_names(val, seen)
 
     def _collect_functions(self, ast: Any) -> None:
         """Generate all function declarations."""
@@ -938,6 +961,10 @@ class AgoCodeGenerator:
             
             return False
         
+        # The AST shares subtrees between keys (ops/postfix, call/meth):
+        # visit each node once, or nested expressions cost 2^depth.
+        seen: set[int] = set()
+
         def visit(node: Any) -> None:
             if node is None:
                 return
@@ -947,7 +974,10 @@ class AgoCodeGenerator:
                 for item in node:
                     visit(item)
                 return
-            
+            if id(node) in seen:
+                return
+            seen.add(id(node))
+
             d = to_dict(node)
             
             # Check for reassignment: target = value
@@ -971,8 +1001,11 @@ class AgoCodeGenerator:
                 call_d = to_dict(call_node)
                 
                 
-                # New pattern: {expr: {base: {id: ...}, ops: [...]}}
+                # {expr: {base: {id: ...}, ops: [...]}}, or a bare postfix
+                # node {base, ops} (e.g. a lambda's implicit-return statement)
                 expr = call_d.get("expr")
+                if not expr and "base" in d and "ops" in d:
+                    expr = d
                 if expr:
                     expr_d = to_dict(expr)
                     base = expr_d.get("base")
@@ -1090,7 +1123,9 @@ class AgoCodeGenerator:
         param_str = ", ".join(param_parts)
 
         # Check if this function returns a lambda
-        returns_lambda = self._function_returns_lambda(body)
+        # The name's ending is the return type: only -o functions return
+        # lambdas (AgoType has no function variant).
+        returns_lambda = len(func_name) > 1 and func_name.endswith("o")
         return_type = "AgoLambda" if returns_lambda else "AgoType"
 
         # Emit function signature
@@ -1372,7 +1407,7 @@ class AgoCodeGenerator:
             
             if len(index) == 1:
                 # Single index: var[idx] = value
-                idx_expr = self._generate_indexing(index[0])
+                idx_expr = self._hoist_self_index(self._generate_indexing(index[0]), var_name)
                 lit = _STR_KEY.match(idx_expr)
                 if lit:
                     self.emit(f"set_field(&mut {var_name}, {lit.group(1)}, {temp_val});")
@@ -1388,7 +1423,8 @@ class AgoCodeGenerator:
                 #   set(&mut griduum, &1, &inner);
                 
                 # Generate index expressions
-                idx_exprs = [self._generate_indexing(idx) for idx in index]
+                idx_exprs = [self._hoist_self_index(self._generate_indexing(idx), var_name)
+                             for idx in index]
                 
                 # Get nested containers (all but the last index)
                 temp_vars = []
@@ -1429,6 +1465,14 @@ class AgoCodeGenerator:
                     self.emit(f"add_assign(&mut {var_name}, {rhs});")
                 return
             self.emit(f"{var_name} = {typed_value(expr, var_name)};")
+
+    def _hoist_self_index(self, idx_expr: str, var_name: str) -> str:
+        """`x[f(x)] = v`: evaluate the index before `x` is borrowed mutably."""
+        if not re.search(rf"\b{re.escape(var_name)}\b", idx_expr):
+            return idx_expr
+        tmp = f"__idx_{self._get_temp_counter()}"
+        self.emit(f"let {tmp} = {self._ensure_owned(idx_expr)};")
+        return tmp
 
     def _generate_indexing(self, index_node: Any) -> str:
         """Generate index expression."""
@@ -1575,6 +1619,8 @@ class AgoCodeGenerator:
                     shadowed_vars.append(existing_var)
                     self.declared_vars.discard(existing_var)
 
+        # A loop variable the body assigns to must be bound `mut`
+        mut = "mut " if self._find_mutated_vars(d.get("body"), {iterator}) else ""
         bounds = _range_literal(iterable_expr)
         if bounds is not None:
             # Range literal: iterate native i128 so rustc can see the
@@ -1582,20 +1628,25 @@ class AgoCodeGenerator:
             lo, hi, inclusive = bounds
             incl = "true" if inclusive else "false"
             if conform_target(iterator) == "Int" and self._native_candidate(iterator):
-                self.emit(f"for __n_{iterator} in int_range(&{lo}, &{hi}, {incl}) {{")
+                self.emit(f"for {mut}__n_{iterator} in int_range(&{lo}, &{hi}, {incl}) {{")
                 self.indent_level += 1
                 self._natives.add(iterator)
             else:
                 native = f"__it_{iterator}"
                 self.emit(f"for {native} in int_range(&{lo}, &{hi}, {incl}) {{")
                 self.indent_level += 1
-                self.emit(f"let {iterator} = AgoType::Int({native});")
+                self.emit(f"let {mut}{iterator} = AgoType::Int({native});")
         else:
-            self.emit(f"for {iterator} in into_iter(&{iterable_expr}) {{")
-            self.indent_level += 1
             target = conform_target(iterator)
+            loop_var = iterator if target is not None else f"{mut}{iterator}"
+            src = iterable_expr
+            if src.isidentifier() and self._find_mutated_vars(d.get("body"), {src}):
+                # the body changes the list: iterate over a snapshot of it
+                src = f"{src}.clone()"
+            self.emit(f"for {loop_var} in into_iter(&{src}) {{")
+            self.indent_level += 1
             if target is not None:
-                self.emit(f"let {iterator} = conform({iterator}, TargetType::{target});")
+                self.emit(f"let {mut}{iterator} = conform({iterator}, TargetType::{target});")
         self.declared_vars.add(iterator)
         
         # Track this as a loop iterator (needs cloning when passed to lambdas)
@@ -1664,7 +1715,7 @@ class AgoCodeGenerator:
         if d.get("int") is not None:
             return f"AgoType::Int({d['int']})"
         if d.get("float") is not None:
-            return f"AgoType::Float({d['float']})"
+            return f"AgoType::Float({_rust_float(d['float'])})"
         if d.get("str") is not None:
             # String literal - remove surrounding quotes for Rust
             s = d["str"]
@@ -1906,15 +1957,8 @@ class AgoCodeGenerator:
             # Check if this is a lambda variable (ends with 'o' and is a declared var)
             if func_name in self.declared_vars:
                 # Lambda call - pass args as slice
-                # Clone args that are loop iterators (they'd be moved into the array otherwise)
-                loop_iters = getattr(self, "_loop_iterators", set())
-                cloned_args = []
-                for arg in args:
-                    if arg in loop_iters:
-                        cloned_args.append(f"{arg}.clone()")
-                    else:
-                        cloned_args.append(arg)
-                args_str = ", ".join(cloned_args)
+                # The slice holds owned values: clone references and locals
+                args_str = ", ".join(self._ensure_owned(arg) for arg in args)
                 return f"{func_name}(&[{args_str}])"
 
             # Check for stem-based function call (e.g., aae() to call aa() and cast to float)
@@ -2013,7 +2057,7 @@ class AgoCodeGenerator:
         if base_d.get("int") is not None:
             result = f"AgoType::Int({base_d['int']})"
         elif base_d.get("float") is not None:
-            result = f"AgoType::Float({base_d['float']})"
+            result = f"AgoType::Float({_rust_float(base_d['float'])})"
         elif base_d.get("str") is not None:
             result = f"AgoType::String({base_d['str']}.to_string())"
         elif base_d.get("roman") is not None:
@@ -2271,7 +2315,9 @@ class AgoCodeGenerator:
         if not items:
             return "AgoType::ListAny(vec![])"
 
-        items_str = ", ".join(items)
+        # Elements are moved into the vec: variables and by-ref params must
+        # be cloned (else `[xa, ya]` moves xa, or puts a &AgoType in the vec).
+        items_str = ", ".join(self._ensure_owned(item) for item in items)
         return f"AgoType::ListAny(vec![{items_str}])"
 
     def _generate_struct(self, struct_node: Any) -> str:
@@ -2297,7 +2343,7 @@ class AgoCodeGenerator:
                                 key_str = key
                             else:
                                 key_str = f'"{key}"'
-                            val_expr = self._generate_expr(value)
+                            val_expr = self._ensure_owned(self._generate_expr(value))
                             pairs.append(f"({key_str}.to_string(), {val_expr})")
                             i += 3
                             continue
@@ -2330,7 +2376,8 @@ class AgoCodeGenerator:
         These are 'captured' variables that need to be cloned for move closures.
         """
         used_vars = set()
-        
+        seen: set[int] = set()  # shared subtrees: visit each node once
+
         def visit(node):
             if node is None:
                 return
@@ -2344,6 +2391,9 @@ class AgoCodeGenerator:
                     visit(item)
                 return
             if isinstance(node, dict) or hasattr(node, "parseinfo"):
+                if id(node) in seen:
+                    return
+                seen.add(id(node))
                 d = to_dict(node)
                 # Check for identifier references
                 if "id" in d and isinstance(d["id"], str):
@@ -2382,8 +2432,11 @@ class AgoCodeGenerator:
         params = self._parse_params(d.get("params"))
         body = d.get("body")
         
-        # Build the set of local variables (params + id if implicit)
+        # Build the set of local variables (params + id if implicit).
+        # With exactly one parameter, `id` (and ida, ides, ...) names it too.
         local_vars = set(params) if params else {"id"}
+        if params and len(params) == 1:
+            local_vars.add("id")
         
         # Find captured variables from outer scope
         captured = self._find_captured_vars(body, local_vars)
@@ -2395,22 +2448,37 @@ class AgoCodeGenerator:
         old_in_lambda = getattr(self, "_in_id_lambda", False)
         old_return_target = self._return_target
         self._return_target = None
+        # Inside the closure, captures are owned clones and params are owned
+        # locals: neither is a by-reference parameter any more.
+        old_ref_params = getattr(self, "_ref_params", set())
+        self._ref_params = old_ref_params - captured - local_vars
 
         # Set up for lambda body generation
         self.output_lines = []
         self.indent_level = 0
         self._closure_depth += 1
         
+        mutated = self._find_mutated_vars(body, local_vars | captured)
+        # Captures are by value: a lambda that assigns to one changes its own
+        # per-call copy (an Fn closure cannot mutate what it captured).
+        for var in sorted(captured & mutated):
+            self.emit(f"let mut {var} = {var}.clone();")
         if params:
             # Explicit params - unpack from args array
             for i, p in enumerate(params):
                 arg = f"args.get({i}).cloned().unwrap_or(AgoType::Null)"
-                self.emit(f"let {p} = {conform_expr(arg, conform_target(p))};")
+                mut = "mut " if p in mutated else ""
+                self.emit(f"let {mut}{p} = {conform_expr(arg, conform_target(p))};")
                 self.declared_vars.add(p)
+            if len(params) == 1 and params[0] != "id":
+                # `id` aliases the single parameter (checker allows id, ida, ides...)
+                self.emit(f"#[allow(unused_variables)] let id = {params[0]}.clone();")
+                self.declared_vars.add("id")
             self._in_id_lambda = False
         else:
             # No explicit params - this is an `id` lambda
-            self.emit("let id = args.get(0).cloned().unwrap_or(AgoType::Null);")
+            mut = "mut " if "id" in mutated else ""
+            self.emit(f"let {mut}id = args.get(0).cloned().unwrap_or(AgoType::Null);")
             self.declared_vars.add("id")
             self._in_id_lambda = True
         
@@ -2429,6 +2497,7 @@ class AgoCodeGenerator:
         self.declared_vars = old_declared
         self._in_id_lambda = old_in_lambda
         self._return_target = old_return_target
+        self._ref_params = old_ref_params
         self._closure_depth -= 1
         
         # Build the inline move closure
