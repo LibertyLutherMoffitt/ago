@@ -3,7 +3,7 @@
 from textwrap import dedent
 
 import pytest
-from tatsu.exceptions import FailedParse
+from src.AgoParser import FailedParse
 
 from src.AgoParser import AgoParser
 

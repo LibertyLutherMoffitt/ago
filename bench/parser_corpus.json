@@ -1,0 +1,1734 @@
+[
+[
+"xa := 42\ndici(xes)\n",
+"principio"
+],
+[
+"xa := -17\ndici(xes)\n",
+"principio"
+],
+[
+"xae := 3.14\ndici(xes)\n",
+"principio"
+],
+[
+"xae := -2.5\ndici(xes)\n",
+"principio"
+],
+[
+"dici(\"hello world\")\n",
+"principio"
+],
+[
+"dici(\"line1\\nline2\")\n",
+"principio"
+],
+[
+"xam := verum\ndici(xes)\n",
+"principio"
+],
+[
+"xam := falsus\ndici(xes)\n",
+"principio"
+],
+[
+"xa := I\ndici(xes)\n",
+"principio"
+],
+[
+"xa := IV\ndici(xes)\n",
+"principio"
+],
+[
+"xa := XLII\ndici(xes)\n",
+"principio"
+],
+[
+"xa := MCMXCIX\ndici(xes)\n",
+"principio"
+],
+[
+"xa := 123\ndici(xes)\n",
+"principio"
+],
+[
+"xae := 1.5\ndici(xes)\n",
+"principio"
+],
+[
+"xa := 5\nyae := xae\ndici(yes)\n",
+"principio"
+],
+[
+"xae := 3.7\nya := xa\ndici(yes)\n",
+"principio"
+],
+[
+"xa := 1\nyam := xam\ndici(yes)\n",
+"principio"
+],
+[
+"xa := 0\nyam := xam\ndici(yes)\n",
+"principio"
+],
+[
+"xes := \"42\"\nya := xa\ndici(yes)\n",
+"principio"
+],
+[
+"xa := 10\nxes := xes\ndici(xes)\n",
+"principio"
+],
+[
+"\nxa := 5\nxae := xae\nxa := xa\ndici(xes)\n\n",
+"principio"
+],
+[
+"xa := 2 + 3\ndici(xes)\n",
+"principio"
+],
+[
+"xa := 10 - 4\ndici(xes)\n",
+"principio"
+],
+[
+"xa := 6 * 7\ndici(xes)\n",
+"principio"
+],
+[
+"xa := 20 / 4\ndici(xes)\n",
+"principio"
+],
+[
+"xa := 17 % 5\ndici(xes)\n",
+"principio"
+],
+[
+"xae := 1.5 + 2.5\ndici(xes)\n",
+"principio"
+],
+[
+"xa := 2 + 3 * 4\ndici(xes)\n",
+"principio"
+],
+[
+"xa := (2 + 3) * 4\ndici(xes)\n",
+"principio"
+],
+[
+"xa := 5\nya := -xa\ndici(yes)\n",
+"principio"
+],
+[
+"xa := (10 - 2) * 3 + 4 / 2\ndici(xes)\n",
+"principio"
+],
+[
+"xam := 3 < 5\ndici(xes)\n",
+"principio"
+],
+[
+"xam := 5 < 3\ndici(xes)\n",
+"principio"
+],
+[
+"xam := 5 > 3\ndici(xes)\n",
+"principio"
+],
+[
+"xam := 3 > 5\ndici(xes)\n",
+"principio"
+],
+[
+"xam := 3 <= 3\ndici(xes)\n",
+"principio"
+],
+[
+"xam := 4 <= 3\ndici(xes)\n",
+"principio"
+],
+[
+"xam := 5 >= 5\ndici(xes)\n",
+"principio"
+],
+[
+"xam := 4 >= 5\ndici(xes)\n",
+"principio"
+],
+[
+"xam := 5 == 5\ndici(xes)\n",
+"principio"
+],
+[
+"xam := 5 != 3\ndici(xes)\n",
+"principio"
+],
+[
+"xam := verum et verum\ndici(xes)\n",
+"principio"
+],
+[
+"xam := verum et falsus\ndici(xes)\n",
+"principio"
+],
+[
+"xam := falsus vel verum\ndici(xes)\n",
+"principio"
+],
+[
+"xam := falsus vel falsus\ndici(xes)\n",
+"principio"
+],
+[
+"xam := non verum\ndici(xes)\n",
+"principio"
+],
+[
+"xam := non falsus\ndici(xes)\n",
+"principio"
+],
+[
+"xam := (verum et falsus) vel verum\ndici(xes)\n",
+"principio"
+],
+[
+"\nsi verum {\n    dici(\"yes\")\n}\n\n",
+"principio"
+],
+[
+"\nsi falsus {\n    dici(\"yes\")\n}\ndici(\"done\")\n\n",
+"principio"
+],
+[
+"\nsi verum {\n    dici(\"true branch\")\n} aluid {\n    dici(\"false branch\")\n}\n\n",
+"principio"
+],
+[
+"\nsi falsus {\n    dici(\"true branch\")\n} aluid {\n    dici(\"false branch\")\n}\n\n",
+"principio"
+],
+[
+"\nxa := 2\nsi xa == 1 {\n    dici(\"one\")\n} aluid xa == 2 {\n    dici(\"two\")\n} aluid {\n    dici(\"other\")\n}\n\n",
+"principio"
+],
+[
+"\nxa := 10\nsi xa > 5 {\n    dici(\"big\")\n} aluid {\n    dici(\"small\")\n}\n\n",
+"principio"
+],
+[
+"\nxa := 5\nsi xa > 0 {\n    si xa < 10 {\n        dici(\"between 0 and 10\")\n    }\n}\n\n",
+"principio"
+],
+[
+"\nxa := 0\ndum xa < 3 {\n    dici(xes)\n    xa = xa + 1\n}\n\n",
+"principio"
+],
+[
+"\nxa := 3\ndum xa > 0 {\n    dici(xes)\n    xa = xa - 1\n}\n\n",
+"principio"
+],
+[
+"\npro ia in 1..3 {\n    dici(ies)\n}\n\n",
+"principio"
+],
+[
+"\npro ia in 1.<4 {\n    dici(ies)\n}\n\n",
+"principio"
+],
+[
+"\npro ia in [10, 20, 30] {\n    dici(ies)\n}\n\n",
+"principio"
+],
+[
+"\ndes greetingi() {\n    dici(\"hello\")\n}\ngreetingi()\n\n",
+"principio"
+],
+[
+"\ndes printi(xa) {\n    dici(xes)\n}\nprinti(42)\n\n",
+"principio"
+],
+[
+"\ndes doublea(xa) {\n    redeo xa * 2\n}\nya := doublea(5)\ndici(yes)\n\n",
+"principio"
+],
+[
+"\ndes adda(xa, ya) {\n    redeo xa + ya\n}\nza := adda(3, 4)\ndici(zes)\n\n",
+"principio"
+],
+[
+"\ndes facta(na) {\n    si na <= 1 {\n        redeo 1\n    }\n    redeo na * facta(na - 1)\n}\nxa := facta(5)\ndici(xes)\n\n",
+"principio"
+],
+[
+"\ndes fiba(na) {\n    si na <= 1 {\n        redeo na\n    }\n    redeo fiba(na - 1) + fiba(na - 2)\n}\nxa := fiba(10)\ndici(xes)\n\n",
+"principio"
+],
+[
+"\ndes squarea(xa) {\n    redeo xa * xa\n}\ndes square_plus_onea(xa) {\n    redeo squarea(xa) + 1\n}\nya := square_plus_onea(4)\ndici(yes)\n\n",
+"principio"
+],
+[
+"\ndes makeo() {\n    redeo des {\n        dici(ides)\n    }\n}\nfo := makeo()\nfo(\"hello from lambda\")\n\n",
+"principio"
+],
+[
+"\ndes makeo() {\n    redeo des (xes) {\n        dici(xes)\n    }\n}\nfo := makeo()\nfo(\"explicit param\")\n\n",
+"principio"
+],
+[
+"\ndes makeo() {\n    redeo des {\n        redeo ida * 2\n    }\n}\nfo := makeo()\nxa := fo(5)\ndici(xes)\n\n",
+"principio"
+],
+[
+"\nxo := des { ida * 2 }\nxa := xo(5)\ndici(xes)\n\n",
+"principio"
+],
+[
+"\nxo := des { ida % 2 == 0 }\nxam := xo(4)\ndici(xes)\n\n",
+"principio"
+],
+[
+"\nxa := 5\nxes := xa > 3 ? \"big\" : \"small\"\ndici(xes)\n\n",
+"principio"
+],
+[
+"\nxo := des (aium, bium) { aium < bium ? aium : bium }\nxa := xo(10, 5)\ndici(xes)\n\n",
+"principio"
+],
+[
+"\n# Define liquum filter function (from prelude)\n# Using la shorthand for luum.a() to work around semantic checker limitation\ndes liquum(luum, xo) {\n    ia := 0\n    dum ia < la {\n        si non xo(luum[ia]) {\n            luum.removium(ia)\n        } aluid {\n            ia = ia + 1\n        }\n    }\n    redeo luum\n}\n\n# Test: (0..10).aem().liqes(des { id % 2 == 0 }).dici()\n# Range 0..10 cast to int list, filter evens with implicit return, print as string\n(0..10).aem().liqes(des { id % 2 == 0 }).dici()\n\n",
+"principio"
+],
+[
+"\ndes minium(luum) {\n    mium := inanis \n    pro lium in luum {\n        si non mam vel lium < mium {\n            mium = lium\n        }\n    }\n    redeo mium\n}\n\ndes liquum(luum, xo) {\n    ia := 0\n    dum ia < la {\n        si non xo(luum[ia]) {\n            luum.removium(ia)\n        } aluid {\n            ia = ia + 1\n        }\n    }\n    redeo luum\n}\n\n# Filter evens, then get minimum as string\n# [-101, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 37].liquum(des { id % 2 == 0 }).mines().dici()\n[-101, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 37].liquum(des { id % 2 == 0 }).mines().dici()\n\n",
+"principio"
+],
+[
+"\nxuum := []\ndici(xes)\n\n",
+"principio"
+],
+[
+"\nxaem := [1, 2, 3]\ndici(xes)\n\n",
+"principio"
+],
+[
+"\nxas := [verum, falsus, verum]\ndici(xes)\n\n",
+"principio"
+],
+[
+"\nxerum := [\"a\", \"b\", \"c\"]\ndici(xes)\n\n",
+"principio"
+],
+[
+"\nxaem := [1, 2, 3]\nyerum := xerum\ndici(yes)\n\n",
+"principio"
+],
+[
+"\nxu := {\"namees\": \"Alice\", \"agea\": 30}\ndici(xes)\n\n",
+"principio"
+],
+[
+"\npersonu := {\"namees\": \"Bob\", \"agea\": 25}\ndici(personu.namees)\n\n",
+"principio"
+],
+[
+"\npersonu := {\"namees\": \"Bob\", \"agea\": 25}\npersonu.namees.dici()\n\n",
+"principio"
+],
+[
+"\"hello\".dici()\n",
+"principio"
+],
+[
+"\nxes := \"world\"\nxes.dici()\n\n",
+"principio"
+],
+[
+"\nxa := 123\nxes.dici()\n\n",
+"principio"
+],
+[
+"\npro ia in 1..5 {\n    dici(ies)\n}\n\n",
+"principio"
+],
+[
+"\npro ia in 0.<3 {\n    dici(ies)\n}\n\n",
+"principio"
+],
+[
+"\nxa := 1\nxa = 2\ndici(xes)\n\n",
+"principio"
+],
+[
+"\nxa := 5\nxa = xa + 10\ndici(xes)\n\n",
+"principio"
+],
+[
+"\nsuma := 0\npro ia in 1..5 {\n    suma = suma + ia\n}\ndici(sumes)\n\n",
+"principio"
+],
+[
+"xa := 0\ndici(xes)\n",
+"principio"
+],
+[
+"xa := 1000000\ndici(xes)\n",
+"principio"
+],
+[
+"dici(\"\")\n",
+"principio"
+],
+[
+"\ndici(\"one\")\ndici(\"two\")\ndici(\"three\")\n\n",
+"principio"
+],
+[
+"xa := ((1 + 2) * (3 + 4))\ndici(xes)\n",
+"principio"
+],
+[
+"\nxa := 5\nsi xa > 0 et xa < 10 {\n    dici(\"in range\")\n}\n\n",
+"principio"
+],
+[
+"\ndes modifya(xa) {\n    xa = xa * 2\n    redeo xa\n}\nya := modifya(5)\ndici(yes)\n\n",
+"principio"
+],
+[
+"\npro ia in 1..15 {\n    si ia % 15 == 0 {\n        dici(\"FizzBuzz\")\n    } aluid ia % 3 == 0 {\n        dici(\"Fizz\")\n    } aluid ia % 5 == 0 {\n        dici(\"Buzz\")\n    } aluid {\n        dici(ies)\n    }\n}\n\n",
+"principio"
+],
+[
+"\ndes squarea(xa) {\n    redeo xa * xa\n}\nsuma := 0\npro ia in 1..5 {\n    suma = suma + squarea(ia)\n}\ndici(sumes)\n\n",
+"principio"
+],
+[
+"\ndes countdowni(na) {\n    dum na > 0 {\n        dici(nes)\n        na = na - 1\n    }\n    dici(\"Blast off!\")\n}\ncountdowni(3)\n\n",
+"principio"
+],
+[
+"\ndes powa(basea, expa) {\n    resulta := 1\n    dum expa > 0 {\n        resulta = resulta * basea\n        expa = expa - 1\n    }\n    redeo resulta\n}\nxa := powa(2, 8)\ndici(xes)\n\n",
+"principio"
+],
+[
+"\ndes gcda(aa, ba) {\n    dum ba != 0 {\n        tempa := ba\n        ba = aa % ba\n        aa = tempa\n    }\n    redeo aa\n}\nxa := gcda(48, 18)\ndici(xes)\n\n",
+"principio"
+],
+[
+"\ndes is_primeam(na) {\n    si na < 2 {\n        redeo falsus\n    }\n    ia := 2\n    dum ia * ia <= na {\n        si na % ia == 0 {\n            redeo falsus\n        }\n        ia = ia + 1\n    }\n    redeo verum\n}\nxam := is_primeam(7)\ndici(xes)\nyam := is_primeam(8)\ndici(yes)\nzam := is_primeam(11)\ndici(zes)\n\n",
+"principio"
+],
+[
+"\nnumbersaem := [10, 20, 30, 40]\nsuma := 0\npro na in numbersaem {\n    suma = suma + na\n}\ndici(sumes)\n\n",
+"principio"
+],
+[
+"\npro ia in 1..3 {\n    pro ja in 1..3 {\n        xa := ia * ja\n        dici(xes)\n    }\n}\n\n",
+"principio"
+],
+[
+"\nproducta := 1\npro ia in 1..5 {\n    producta = producta * ia\n}\ndici(productes)\n\n",
+"principio"
+],
+[
+"\ndes geta() {\n    redeo 42\n}\nxae := getae()\ndici(xes)\n\n",
+"principio"
+],
+[
+"\ndes geta() {\n    redeo 123\n}\nxes := getes()\ndici(xes)\n\n",
+"principio"
+],
+[
+"\ndes geta() {\n    redeo 1\n}\nxam := getam()\ndici(xes)\n\n",
+"principio"
+],
+[
+"\ndes zeroa() {\n    redeo 0\n}\nxam := zeroam()\ndici(xes)\n\n",
+"principio"
+],
+[
+"\ndes pirae() {\n    redeo 3.14\n}\nxa := pira()\ndici(xes)\n\n",
+"principio"
+],
+[
+"\ndes pirae() {\n    redeo 3.14\n}\nxes := pires()\ndici(xes)\n\n",
+"principio"
+],
+[
+"\ndes flagam() {\n    redeo verum\n}\nxes := flages()\ndici(xes)\n\n",
+"principio"
+],
+[
+"\ndes adda(xa, ya) {\n    redeo xa + ya\n}\nxae := addae(3, 4)\ndici(xes)\n\n",
+"principio"
+],
+[
+"\ndes facta(na) {\n    si na <= 1 {\n        redeo 1\n    }\n    redeo na * facta(na - 1)\n}\nxes := factes(5)\ndici(xes)\n\n",
+"principio"
+],
+[
+"\ndes geta() {\n    redeo 10\n}\nxae := getae() + 0.5\ndici(xes)\n\n",
+"principio"
+],
+[
+"\ndes numbera() {\n    redeo 99\n}\ndici(numberes())\n\n",
+"principio"
+],
+[
+"abbium(42).es().dici()\n",
+"principio"
+],
+[
+"abbium(-42).es().dici()\n",
+"principio"
+],
+[
+"abbium(0).es().dici()\n",
+"principio"
+],
+[
+"[1, 2, 3].appenduum(4).a().es().dici()\n",
+"principio"
+],
+[
+"[].appenduum(1).a().es().dici()\n",
+"principio"
+],
+[
+"[\"a\", \"b\"].appenduum(\"c\").iunges(\"\").dici()\n",
+"principio"
+],
+[
+"[1, 2, 3].vicissuum().mutatuum(des {ides}).iunges(\",\").dici()\n",
+"principio"
+],
+[
+"[].vicissuum().a().es().dici()\n",
+"principio"
+],
+[
+"[42].vicissuum().sumium().es().dici()\n",
+"principio"
+],
+[
+"\"   hello\".spoliares().dici()\n",
+"principio"
+],
+[
+"\"hello   \".spoliares().dici()\n",
+"principio"
+],
+[
+"\"  hello  \".spoliares().dici()\n",
+"principio"
+],
+[
+"\"\\t\\nhello\\n\\t\".spoliares().dici()\n",
+"principio"
+],
+[
+"\"hello\".spoliares().dici()\n",
+"principio"
+],
+[
+"\"12345\".digitam().es().dici()\n",
+"principio"
+],
+[
+"\"123a45\".digitam().es().dici()\n",
+"principio"
+],
+[
+"\"\".digitam().es().dici()\n",
+"principio"
+],
+[
+"\"123 45\".digitam().es().dici()\n",
+"principio"
+],
+[
+"[\"a\", \"b\", \"c\"].iunges(\"-\").dici()\n",
+"principio"
+],
+[
+"[\"a\", \"b\", \"c\"].iunges(\"\").dici()\n",
+"principio"
+],
+[
+"[\"hello\"].iunges(\",\").dici()\n",
+"principio"
+],
+[
+"[\"a\", \"b\", \"c\"].iunges(\" - \").dici()\n",
+"principio"
+],
+[
+"[1, 2, 3, 4, 5, 6].liquum(des {id % 2 == 0}).sumium().es().dici()\n",
+"principio"
+],
+[
+"[1, 2, 3].liquum(des {id > 10}).a().es().dici()\n",
+"principio"
+],
+[
+"[1, 2, 3].liquum(des {id > 0}).a().es().dici()\n",
+"principio"
+],
+[
+"[1, 2, 3, 4].plicium(des (aium, bium) {aium + bium}).es().dici()\n",
+"principio"
+],
+[
+"[1, 2, 3, 4].plicium(des (aium, bium) {aium * bium}).es().dici()\n",
+"principio"
+],
+[
+"\nxa := [].plicium(des (aium, bium) {aium + bium})\nsi xa == inanis { dici(\"null\") } aluid { dici(\"not null\") }\n\n",
+"principio"
+],
+[
+"[42].plicium(des (aium, bium) {aium + bium}).es().dici()\n",
+"principio"
+],
+[
+"[1, 2, 3].mutatuum(des {id * 2}).sumium().es().dici()\n",
+"principio"
+],
+[
+"[1, 2, 3, 4].mutatuum(des {id * id}).sumium().es().dici()\n",
+"principio"
+],
+[
+"[].mutatuum(des {id * 2}).a().es().dici()\n",
+"principio"
+],
+[
+"[3, 1, 4, 1, 5].minium().es().dici()\n",
+"principio"
+],
+[
+"[3, -5, 2, -1].minium().es().dici()\n",
+"principio"
+],
+[
+"[42].minium().es().dici()\n",
+"principio"
+],
+[
+"[3, 1, 4, 1, 5].maxium().es().dici()\n",
+"principio"
+],
+[
+"[-3, -5, -2, -1].maxium().es().dici()\n",
+"principio"
+],
+[
+"[42].maxium().es().dici()\n",
+"principio"
+],
+[
+"\"a,b,c\".finderum(\",\").iunges(\"-\").dici()\n",
+"principio"
+],
+[
+"\"hello\".finderum(\",\").a().es().dici()\n",
+"principio"
+],
+[
+"\"a,,b\".finderum(\",\").a().es().dici()\n",
+"principio"
+],
+[
+"\"line1\\nline2\\nline3\".finderum(\"\\n\").a().es().dici()\n",
+"principio"
+],
+[
+"[1, 2, 3, 4, 5].sumium().es().dici()\n",
+"principio"
+],
+[
+"[1, -2, 3, -4].sumium().es().dici()\n",
+"principio"
+],
+[
+"[42].sumium().es().dici()\n",
+"principio"
+],
+[
+"[1.5, 2.5, 3.0].sumium().es().dici()\n",
+"principio"
+],
+[
+"[1, 2, 3, 4].prodium().es().dici()\n",
+"principio"
+],
+[
+"[1, 2, 0, 4].prodium().es().dici()\n",
+"principio"
+],
+[
+"[2, -3, 4].prodium().es().dici()\n",
+"principio"
+],
+[
+"[42].prodium().es().dici()\n",
+"principio"
+],
+[
+"[10, 20, 30, 40].invena(30).es().dici()\n",
+"principio"
+],
+[
+"[1, 2, 2, 3].invena(2).es().dici()\n",
+"principio"
+],
+[
+"\nxa := [1, 2, 3].invena(99)\nsi xa == inanis { dici(\"not found\") } aluid { dici(\"found\") }\n\n",
+"principio"
+],
+[
+"[\"a\", \"b\", \"c\"].invena(\"b\").es().dici()\n",
+"principio"
+],
+[
+"x := 1\n",
+"principio"
+],
+[
+"\n# comment line\nx := 1  # inline comment\n\ndes foo(a, b) {\n    omitto\n}\n\npro i in [1, 2, 3] {\n    pergo\n}\n",
+"principio"
+],
+[
+"des() { omitto }\n",
+"expression"
+],
+[
+"\ndes foo() {\n    omitto\n}\n",
+"principio"
+],
+[
+"\nx := 0\nx = x + 1\n",
+"principio"
+],
+[
+"\narr := [1, 2, 3]\narr[1] = 10\narr[1][0] = 20\n",
+"principio"
+],
+[
+"\nomitto\nfrio\npergo\nredeo verum\n",
+"principio"
+],
+[
+"\ndes sum(a, b) {\n    redeo a + b\n}\n",
+"principio"
+],
+[
+"des(x, y){ redeo x + y }\n",
+"expression"
+],
+[
+"des { omitto }\n",
+"expression"
+],
+[
+"\nsi verum {\n    omitto\n}\n",
+"principio"
+],
+[
+"\nsi x < 0 {\n    omitto\n}\naluid x == 0 {\n    pergo\n}\naluid {\n    frio\n}\n",
+"principio"
+],
+[
+"\nsi x < 0 {\n    omitto\n}\naluid x == 0 {\n    pergo\n}\n",
+"principio"
+],
+[
+"\nsi x < 0 {\n    omitto\n}\naluid x == 0 {\n    pergo\n}\naluid x > 0 {\n    frio\n}\n",
+"principio"
+],
+[
+"\ndum x < 10 {\n    x = x + 1\n}\n",
+"principio"
+],
+[
+"\npro i in [1,2,3] {\n    omitto\n}\n",
+"principio"
+],
+[
+"foo(1, 2, 3)\n",
+"principio"
+],
+[
+"obj.foo(1).bar(2, 3)\n",
+"principio"
+],
+[
+"foo(bar(1), baz(2))\n",
+"expression"
+],
+[
+"foo()\n",
+"principio"
+],
+[
+"obj.foo()\n",
+"principio"
+],
+[
+"{}",
+"block"
+],
+[
+"{\n\n}",
+"block"
+],
+[
+"{\n            x := 1\n\n            y := 2\n\n\n            x = x + y\n                 }",
+"block"
+],
+[
+"a vel b\n",
+"expression"
+],
+[
+"a | b\n",
+"expression"
+],
+[
+"a ^ b\n",
+"expression"
+],
+[
+"a ?: b\n",
+"expression"
+],
+[
+"a et b\n",
+"expression"
+],
+[
+"a & b\n",
+"expression"
+],
+[
+"a == b\n",
+"expression"
+],
+[
+"a > b\n",
+"expression"
+],
+[
+"a >= b\n",
+"expression"
+],
+[
+"a < b\n",
+"expression"
+],
+[
+"a <= b\n",
+"expression"
+],
+[
+"a .. b\n",
+"expression"
+],
+[
+"a .< b\n",
+"expression"
+],
+[
+"a + b\n",
+"expression"
+],
+[
+"a - b\n",
+"expression"
+],
+[
+"a * b\n",
+"expression"
+],
+[
+"a / b\n",
+"expression"
+],
+[
+"a % b\n",
+"expression"
+],
+[
+"-a\n",
+"expression"
+],
+[
+"+a\n",
+"expression"
+],
+[
+"non verum\n",
+"expression"
+],
+[
+"a + b * c\n",
+"expression"
+],
+[
+"a et b vel c\n",
+"expression"
+],
+[
+"a .. b + c\n",
+"expression"
+],
+[
+"[1, 2, 3]\n",
+"expression"
+],
+[
+"{foo: 1, bar: 2}\n",
+"expression"
+],
+[
+"a, b + 1, [1,2], {k: v}\n",
+"expression_list"
+],
+[
+"[]\n",
+"list"
+],
+[
+"[1, 2, 3]\n",
+"list"
+],
+[
+"{\"a\": 1, \"b\": 2}\n",
+"mapstruct"
+],
+[
+"{foo: 1, bar: baz(2)}\n",
+"mapstruct"
+],
+[
+"\"hello\"\n",
+"item"
+],
+[
+"3.14\n",
+"item"
+],
+[
+"42\n",
+"item"
+],
+[
+"verum\n",
+"item"
+],
+[
+"falsus\n",
+"item"
+],
+[
+"inanis\n",
+"item"
+],
+[
+"id\n",
+"item"
+],
+[
+"XII\n",
+"item"
+],
+[
+"foo\n",
+"item"
+],
+[
+"(1 + 2 * 3)\n",
+"item"
+],
+[
+"arr[0][1]\n",
+"item"
+],
+[
+"arr[0].foo(1).bar(2)\n",
+"item"
+],
+[
+"des(x){ redeo x * x }\n",
+"item"
+],
+[
+"[0][1][2]\n",
+"indexing"
+],
+[
+"si { omitto }\n",
+"principio"
+],
+[
+"si := 1\n",
+"principio"
+],
+[
+"",
+"principio"
+],
+[
+"x := 1\n{",
+"principio"
+],
+[
+"foo(1, 2\n",
+"principio"
+],
+[
+"dum := 1\n",
+"principio"
+],
+[
+"pro := 1\n",
+"principio"
+],
+[
+"verum := 1\n",
+"principio"
+],
+[
+"falsus := 1\n",
+"principio"
+],
+[
+"inanis := 1\n",
+"principio"
+],
+[
+"des := 1\n",
+"principio"
+],
+[
+"si x < 0\n",
+"principio"
+],
+[
+"dum { omitto }\n",
+"principio"
+],
+[
+"dum x < 10\n",
+"principio"
+],
+[
+"pro i [1, 2, 3] { omitto }\n",
+"principio"
+],
+[
+"pro i in { omitto }\n",
+"principio"
+],
+[
+"des foo { omitto }\n",
+"principio"
+],
+[
+"des(x){ redeo x }\n",
+"principio"
+],
+[
+"foo(1, 2, )\n",
+"principio"
+],
+[
+"\"hello\n",
+"expression"
+],
+[
+"\"\\x\"\n",
+"expression"
+],
+[
+"\npersonu := {\n    \"names\": \"Tom\",\n    \"agea\": 30,\n}\n",
+"principio"
+],
+[
+"\npersonu := {\"names\": \"Alice\", \"agea\": 25}\nnames := person.names\nagea := person.agea\n",
+"principio"
+],
+[
+"\npersonu := {\n    \"names\": \"Tom\"\n    \"agea\": 30,\n}\n",
+"principio"
+],
+[
+"\npersonu := {\n    \"names\" \"Tom\",\n    \"agea\": 30,\n}\n",
+"principio"
+],
+[
+"\npersonu := {\"first names\": \"Alice\", \"agea\": 25}\nnames := personu.\"first names\" \n",
+"principio"
+],
+[
+"\nemptyStructu := {\n}\n",
+"principio"
+],
+[
+"\naddressu := {\n    \"streetes\": \"123 Main St\",\n    \"cityes\": \"Anytown\",\n    \"owneru\": {\n        \"names\": \"Bob\",\n        \"agea\": 40,\n    },\n}\n",
+"principio"
+],
+[
+"\naddressu := {\n    \"streetes\": \"123 Main St\",\n    \"cityes\": \"Anytown\",\n    \"owneru\": {\n        \"names\": \"Bob\",\n        \"agea\": 40,\n    },\n}\nownerNames := addressu.owneru.names\n",
+"principio"
+],
+[
+"\ninvalidStructu := {\n    123: \"Invalid Key\",\n    \"agea\": 30,\n}\n",
+"principio"
+],
+[
+"\ncomplexStructu := {\n    \"level one\": {\n        \"level two\": {\n            \"level three\": \"Deep Value\"\n        }\n    }\n}\n",
+"principio"
+],
+[
+"\ncomplexStructu := {\n    \"level one\": {\n        \"level two\": {\n            \"level three\": \"Deep Value\"\n        }\n    }\n}\ndeepValues := complexStructu.\"level one\".\"level two\".\"level three\"\n",
+"principio"
+],
+[
+"[3, 1, 4, 1, 5, 9, 2, 6].genorduum(des { id }).mutatuum(des {ides}).iunges(\",\").dici()\n",
+"principio"
+],
+[
+"[3, 1, 4, 1, 5, 9, 2, 6].genorduum(des { 0 - id }).mutatuum(des {ides}).iunges(\",\").dici()\n",
+"principio"
+],
+[
+"[1, 2, 3, 4, 5].genorduum(des { id }).mutatuum(des {ides}).iunges(\",\").dici()\n",
+"principio"
+],
+[
+"[5, 4, 3, 2, 1].genorduum(des { id }).mutatuum(des {ides}).iunges(\",\").dici()\n",
+"principio"
+],
+[
+"[42].genorduum(des { id }).mutatuum(des {ides}).iunges(\",\").dici()\n",
+"principio"
+],
+[
+"[].genorduum(des { id }).a().es().dici()\n",
+"principio"
+],
+[
+"[2, 1].genorduum(des { id }).mutatuum(des {ides}).iunges(\",\").dici()\n",
+"principio"
+],
+[
+"[3, -1, 4, -1, 5, -9, 2, -6].genorduum(des { id }).mutatuum(des {ides}).iunges(\",\").dici()\n",
+"principio"
+],
+[
+"[5, 5, 5, 5, 5].genorduum(des { id }).mutatuum(des {ides}).iunges(\",\").dici()\n",
+"principio"
+],
+[
+"[1,6,4,2,6,-9,-4,2,1,4,6,89,9,6,4,2,112,3456,78,7654,2,3,456].genorduum(des { id }).mutatuum(des {ides}).iunges(\",\").dici()\n",
+"principio"
+],
+[
+"[3, 0, -2, 5, 0, -1].genorduum(des { id }).mutatuum(des {ides}).iunges(\",\").dici()\n",
+"principio"
+],
+[
+"[9, 1, 8, 2, 7, 3, 6, 4, 5].genorduum(des { id }).a().es().dici()\n",
+"principio"
+],
+[
+"[5, 3, 8, 1, 9].genorduum(des { id }).minium().es().dici()\n",
+"principio"
+],
+[
+"[5, 3, 8, 1, 9].genorduum(des { id }).maxium().es().dici()\n",
+"principio"
+],
+[
+"\nle := (X..XX)\nlaem[IV].es().dici()\n\n",
+"principio"
+],
+[
+"\nle := (V..X)\nlaem[0].es().dici()\n\n",
+"principio"
+],
+[
+"\nle := (I..V)\nlaem[IV].es().dici()\n\n",
+"principio"
+],
+[
+"\nle := (X.<XX)\nlaem[IV].es().dici()\n\n",
+"principio"
+],
+[
+"\nle := (0.<V)\nlaem[IV].es().dici()\n\n",
+"principio"
+],
+[
+"\nle := (I..X)\nlaem.a().es().dici()\n\n",
+"principio"
+],
+[
+"\nle := (I..V)\nlaem.sumium().es().dici()\n\n",
+"principio"
+],
+[
+"\nle := (I..V)\nxa := laem[II]\nxes.dici()\n\n",
+"principio"
+],
+[
+"\nle := (I..III)\npro ia in laem {\n    dici(ies)\n}\n\n",
+"principio"
+],
+[
+"\nle := (I..X)\n# First element (I=1)\nlaem[0].es().dici()\n# Middle element (V=5)\nlaem[IV].es().dici()\n# Last element (X=10)\nlaem[IX].es().dici()\n\n",
+"principio"
+],
+[
+"\nle := (I..X)\nlaem.liquum(des { id % II == 0 }).mutatuum(des {ides}).iunges(\",\").dici()\n\n",
+"principio"
+],
+[
+"\nle := (V..I)\n# This range is empty since start > end, but let's test a valid one\nre := (I..V)\nraem.genorduum(des { 0 - id }).mutatuum(des {ides}).iunges(\",\").dici()\n\n",
+"principio"
+],
+[
+"xa := 1\nxa = 2\n",
+"principio"
+],
+[
+"xa = 1\n",
+"principio"
+],
+[
+"xa := 1\nxa := 2\n",
+"principio"
+],
+[
+"arraem[0] = 1\n",
+"principio"
+],
+[
+"\nnon_existent_vara = 1\n",
+"principio"
+],
+[
+"redeo verum\n",
+"principio"
+],
+[
+"des fooa(xa) {\n    redeo xa\n}\n",
+"principio"
+],
+[
+"fooa(1, 2)\n",
+"principio"
+],
+[
+"des fooa(xa) {\n    redeo xa\n}\n\nfooa(1)\n",
+"principio"
+],
+[
+"frio\n",
+"principio"
+],
+[
+"pergo\n",
+"principio"
+],
+[
+"xa := 0\ndum xa < 10 {\n    frio\n}\n",
+"principio"
+],
+[
+"xa := 0\npro ia in [1, 2, 3] {\n    pergo\n}\n",
+"principio"
+],
+[
+"xa := 0\ndum xa < 10 {\n    pro ia in [1, 2, 3] {\n        pergo\n    }\n    frio\n}\n",
+"principio"
+],
+[
+"des fooi() {\n    frio\n}\n",
+"principio"
+],
+[
+"xa := 0\nsi xa < 10 {\n    xa = xa + 1\n}\n",
+"principio"
+],
+[
+"des signa(xa) {\n    si xa < 0 {\n        redeo -1\n    }\n    aluid xa == 0 {\n        redeo 0\n    }\n    aluid {\n        redeo 1\n    }\n}\n",
+"principio"
+],
+[
+"xa = 1\nfrio\nredeo verum\n",
+"principio"
+],
+[
+"des sato(){\n    redeo des {\n        dici(ides)\n    }\n}\n\neo := sato()\n\neo([\"Salvete\", \"Mundi\"])\n\n",
+"principio"
+],
+[
+"des legies() {\n    xae := 3.14\n    redeo \"hello\"\n}\n\ndes tondes(xes) {\n    legies()\n    redeo xes\n}\n\ndes deciderum(xes, yes) {\n    tondes(xes)\n    redeo [xes, yes]\n}\n\ndes sati() {\n    xae := 4.2\n    yae := -3.9\n    werum := deciderum(\"a\", \"b\")\n    xa := xa & ya\n}\n\nsati()\n\n",
+"principio"
+],
+[
+"xa := 0\ndum xa < 10 {\n    xes.dici()\n}\n\n",
+"principio"
+],
+[
+"des sati() {\n    xa := II\n    yae := -1.2\n    yae = 1.3\n    listaem := [1, 2, 3]\n    tabu := {\"key\":3, \"abc\":4, \"efg\":5}\n\n    dici(\"Salvete Ibi\")\n\n    tabes.dici()\n\n    yes.dici()\n\n    \"Salvete Ibi\".dici()\n}\n\nsati()\n\n",
+"principio"
+],
+[
+"des legies() {\n    xae := 3.14\n    redeo \"hello\"\n}\n\ndes tondes(xes) {\n    legies()\n    redeo xes\n}\n\ndes deciderum(xes, yes) {\n    tondes(xes)\n    redeo [xes, yes]\n}\n\n\ndes sates() {\n    xa := II\n    yae := -1.2\n    yae = 1.3\n    ya := ya\n    listaem := [1, 2, 3]\n    tabu := {\"keya\":3}\n\n    legies()\n    werum := deciderum(\"a\", \"b\")\n\n    pro ies in werum[0 .< 2] {\n        si (ia ^ I) > 0 {\n            omitto\n        }\n\n        si iae + -.1 > 0 {\n            omitto\n        } aluid (iam et falsus) {\n            frio\n        } aluid {\n            omitto\n        }\n    }\n    redeo werum[0] ?: \"verum\"\n}\n\nsates()\n\n",
+"principio"
+],
+[
+"rangee := 1 .. 5",
+"principio"
+],
+[
+"rangee := 1.0 .. 5",
+"principio"
+],
+[
+"\nrangee := 1 .. 5\npro itema in rangee {\n    omitto\n}\n",
+"principio"
+],
+[
+"\nrangee := 1 .. 5\npro item_es in rangee { # 'es' is string, but range yields int\n    omitto\n}\n",
+"principio"
+],
+[
+"\naddo := des (xa) {\n    redeo xa + 1\n}\n",
+"principio"
+],
+[
+"\nadda := des (xa) {\n    redeo xa + 1\n}\n",
+"principio"
+],
+[
+"\naddo := des (xa) {\n    redeo xa + 1\n}\naddo(5)\n",
+"principio"
+],
+[
+"\naddo := des (xa) {\n    redeo xa + 1\n}\naddo(1, 2)\n",
+"principio"
+],
+[
+"\naddo := des (listaem) {\n    redeo listaem[0]\n}\naddo({keya: 1})\n",
+"principio"
+],
+[
+"\nxa := 5\nxa()\n",
+"principio"
+],
+[
+"\nxa := id\n",
+"principio"
+],
+[
+"\naddo := des (xa, ya) {\n    redeo id + 1\n}\n",
+"principio"
+],
+[
+"\naddo := des (xa) {\n    redeo ida + 1\n}\n",
+"principio"
+],
+[
+"\nstringifyo := des (xa) {\n    redeo ides\n}\n",
+"principio"
+],
+[
+"\npersonu := {\n    namees: \"John\",\n    agea: 30\n}\n",
+"principio"
+],
+[
+"\npersonu := {\n    listaem: {inner: 1}\n}\n",
+"principio"
+],
+[
+"\ndatau := {\n    \"anything\": 123\n}\n",
+"principio"
+],
+[
+"\npersonu := {namees: \"John\", agea: 30}\nnamees := personu.namees\nagea := personu.agea\n",
+"principio"
+],
+[
+"\ndes processes(xes) {\n    redeo xes\n}\ndes convertes(xes) {\n    redeo xes\n}\nresultes := \"hello\".processes().convertes()\n",
+"principio"
+],
+[
+"\ndes processa(listaem) {\n    redeo listaem[0]\n}\nresulta := {keya: 1}.processa()\n",
+"principio"
+],
+[
+"\ndes processa(xa, ya, za) {\n    redeo xa + ya + za\n}\nresulta := 1.processa(2)\n",
+"principio"
+],
+[
+"\ndes adda(xa, ya) {\n    redeo xa + ya\n}\nadda(1)\n",
+"principio"
+],
+[
+"\ndes processi(listaem) {\n    xa := listaem[0]\n}\nprocessi({keya: 1})\n",
+"principio"
+],
+[
+"\ndes geta() {\n    redeo {keya: 1}\n}\n",
+"principio"
+],
+[
+"\ndes getae() {\n    redeo 5\n}\n",
+"principio"
+],
+[
+"\ndes makeo() {\n    redeo des (xa) { redeo xa }\n}\n",
+"principio"
+],
+[
+"\ndes printi() {\n    xa := 5\n    redeo inanis\n}\n",
+"principio"
+],
+[
+"\ndes doi() {\n    xa := 5\n}\n",
+"principio"
+],
+[
+"\nxa := 5\nxam := xa != 3\n",
+"principio"
+],
+[
+"\nxa := 5\nxes := \"hello\"\nxam := xa != xes\n",
+"principio"
+],
+[
+"\nxes := \"hello\"\nxam := \"ell\" in xes\n",
+"principio"
+],
+[
+"\nxaem := [1, 2, 3]\nxam := 2 in xaem\n",
+"principio"
+],
+[
+"\nxu := {keya: 1, namees: \"test\"}\nxam := \"keya\" in xu\n",
+"principio"
+],
+[
+"\nxa := 5\nxam := 2 in xa\n",
+"principio"
+],
+[
+"\nxes := \"hello\"\nxam := 5 in xes\n",
+"principio"
+],
+[
+"\nxu := {keya: 1}\nxam := 5 in xu\n",
+"principio"
+],
+[
+"\nxa := 5\nya := 10\nxam := xa est ya\n",
+"principio"
+],
+[
+"\nxa := 5\nxes := \"hello\"\nxam := xa est xes\n",
+"principio"
+],
+[
+"\ndes geterum() {\n    xes := \"hello\"\n    redeo xerum\n}\n",
+"principio"
+],
+[
+"\ndes geta() {\n    xa := 5\n}\n",
+"principio"
+],
+[
+"\ndes geta() {\n    redeo 5\n}\n",
+"principio"
+],
+[
+"\ndes doi() {\n    redeo inanis\n}\n",
+"principio"
+],
+[
+"\ndes makeo() {\n    xa := 5\n}\n",
+"principio"
+],
+[
+"42\n",
+"expression"
+],
+[
+"3.14\n",
+"expression"
+],
+[
+"\"hello\"\n",
+"expression"
+],
+[
+"verum\n",
+"expression"
+],
+[
+"falsus\n",
+"expression"
+],
+[
+"XII\n",
+"expression"
+],
+[
+"xa\n",
+"expression"
+],
+[
+"ya\n",
+"expression"
+],
+[
+"-42\n",
+"expression"
+],
+[
+"-3.14\n",
+"expression"
+],
+[
+"non 42\n",
+"expression"
+],
+[
+"1 + 2\n",
+"expression"
+],
+[
+"3.0 + 2\n",
+"expression"
+],
+[
+"\"hello\" - 1\n",
+"expression"
+],
+[
+"1 * 2\n",
+"expression"
+],
+[
+"4 / 2\n",
+"expression"
+],
+[
+"5 % 2\n",
+"expression"
+],
+[
+"(verum et falsus)\n",
+"expression"
+],
+[
+"(verum vel falsus)\n",
+"expression"
+],
+[
+"1 < 2\n",
+"expression"
+],
+[
+"1 <= 2\n",
+"expression"
+],
+[
+"1 > 2\n",
+"expression"
+],
+[
+"1 >= 2\n",
+"expression"
+],
+[
+"1 == 2\n",
+"expression"
+],
+[
+"non (1 == 2)\n",
+"expression"
+],
+[
+"1 >= 3.14\n",
+"expression"
+],
+[
+"2.5 >= 2\n",
+"expression"
+],
+[
+"\"hello\" < 5\n",
+"expression"
+],
+[
+"\"hello\" == \"world\"\n",
+"expression"
+],
+[
+"verum == falsus\n",
+"expression"
+],
+[
+"(1 + 2) * (3 - 4)\n",
+"expression"
+],
+[
+"1.5 + 2\n",
+"expression"
+],
+[
+"3 * 2.0\n",
+"expression"
+],
+[
+"(1 + 2.5) / 2\n",
+"expression"
+],
+[
+"(1 < 2) et (3 > 2) vel falsus\n",
+"expression"
+],
+[
+"1 et 2\n",
+"expression"
+],
+[
+"5 / 2\n",
+"expression"
+],
+[
+"XII + 5\n",
+"expression"
+],
+[
+"X * III\n",
+"expression"
+],
+[
+"xa := 10\nxa = 20\nxa = 30\n",
+"principio"
+],
+[
+"ya = xa + 1\nxa := 10\n",
+"principio"
+],
+[
+"des vala(aa, ba) {\n    redeo aa + ba\n}\nxa := add(2, 2)\n",
+"principio"
+],
+[
+"des vala() {\n    redeo {keya: 1}\n}\n",
+"principio"
+],
+[
+"xa := [1, 2, 3]\nya := xa[0]\n",
+"principio"
+],
+[
+"xa := [1, \"hello\", 3.14]\n",
+"principio"
+],
+[
+"si \"hello\" {\n    xa := 1\n}\n",
+"principio"
+],
+[
+"dum \"hello\" {\n    xa := 1\n}\n",
+"principio"
+],
+[
+"--42\n",
+"expression"
+],
+[
+"non non verum\n",
+"expression"
+],
+[
+"-\"hello\"\n",
+"expression"
+],
+[
+"(42)\n",
+"expression"
+],
+[
+"((1 + 2))\n",
+"expression"
+],
+[
+"(\"hello\")\n",
+"expression"
+],
+[
+"inanis\n",
+"expression"
+],
+[
+"\nxi := inanis\n",
+"principio"
+],
+[
+"inanis ?: 5\n",
+"expression"
+],
+[
+"xa := 10\n\ndes testa () {\n\n    xa := 42\n    redeo xa\n}\n\n",
+"principio"
+],
+[
+"des testa() {\n    xa := 5\n    redeo xa\n}\nxa := \"global\"\n",
+"principio"
+],
+[
+"1 + 2 * 3\n",
+"expression"
+],
+[
+"1 + 2.2 * 3.3\n",
+"expression"
+],
+[
+"1 < 2 et 3 > 2\n",
+"expression"
+],
+[
+"42 / 0\n",
+"expression"
+],
+[
+"5.5 % 2.2\n",
+"expression"
+],
+[
+"\"abc\" < \"def\"\n",
+"expression"
+],
+[
+"(((((42)))))\n",
+"expression"
+],
+[
+"\"\"\n",
+"expression"
+],
+[
+"10 - 5 - 2\n",
+"expression"
+]
+]

@@ -18,8 +18,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-from tatsu.util import asjson
-
 from src.AgoParser import AgoParser
 from src.AgoSemanticChecker import AgoSemanticChecker
 from src.AgoCodeGenerator import generate
@@ -332,7 +330,7 @@ def main():
 
     # Handle --ast
     if args.ast:
-        print(json.dumps(asjson(ast), indent=2))
+        print(json.dumps(ast, indent=2))
         sys.exit(0)
 
     # Report semantic errors
