@@ -17,6 +17,14 @@ SCRIPT_DIR = Path(__file__).parent.parent.resolve()
 STDLIB_DIR = SCRIPT_DIR / "src" / "rust"
 PRELUDE_FILE = SCRIPT_DIR / "stdlib" / "prelude.ago"
 
+# One cargo target dir per xdist worker: the stdlib is compiled once per
+# worker instead of once per test (each test still gets its own main.rs).
+CARGO_TARGET = (
+    Path(tempfile.gettempdir())
+    / f"ago_test_target_{os.environ.get('PYTEST_XDIST_WORKER', 'main')}"
+)
+CARGO_ENV = {**os.environ, "CARGO_TARGET_DIR": str(CARGO_TARGET)}
+
 
 def compile_and_run(ago_source: str, include_prelude: bool = False) -> str:
     """Compile Ago source to Rust and run it, returning stdout.
@@ -66,12 +74,13 @@ ago_stdlib = {{ path = "{STDLIB_DIR}" }}
             cwd=output_dir,
             capture_output=True,
             text=True,
+            env=CARGO_ENV,
         )
         if result.returncode != 0:
             raise RuntimeError(f"Compilation failed:\n{result.stderr}")
 
         # Run
-        exe_path = output_dir / "target" / "release" / "ago_program"
+        exe_path = CARGO_TARGET / "release" / "ago_program"
         result = subprocess.run([str(exe_path)], capture_output=True, text=True)
 
         return result.stdout

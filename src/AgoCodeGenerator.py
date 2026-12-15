@@ -5,6 +5,7 @@ This module walks the AST produced by the parser and generates
 equivalent Rust code using the ago_stdlib runtime library.
 """
 
+import re
 from typing import Any, Optional
 
 
@@ -131,6 +132,8 @@ class AgoCodeGenerator:
         self.lambda_counter = 0
         # Counter for temp variables
         self.temp_counter = 0
+        # (name, first line, end line) of each emitted user function
+        self.function_spans: list[tuple[str, int, int]] = []
 
     def _optimize_cast_chain(self, result: str, new_target: str) -> str:
         """
@@ -340,7 +343,41 @@ class AgoCodeGenerator:
         self.indent_level -= 1
         self.emit_raw("}")
 
+        self._tree_shake()
         return "\n".join(self.output_lines)
+
+    def _tree_shake(self) -> None:
+        """Drop functions that are never referenced from main.
+
+        Every program is prefixed with the whole stdlib prelude; most of it
+        is unused, and rustc time grows with the amount of code it is given.
+        Reachability is computed over identifiers in the generated Rust, so
+        it is conservative (a name that merely appears keeps the function).
+        """
+        if not self.function_spans:
+            return
+        word = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
+        lines = self.output_lines
+        bodies = {}
+        covered = set()
+        for name, start, end in self.function_spans:
+            bodies[name] = (start, end, set(word.findall("\n".join(lines[start:end]))))
+            covered.update(range(start, end))
+        rest = "\n".join(line for i, line in enumerate(lines) if i not in covered)
+        live: set[str] = set()
+        todo = [w for w in set(word.findall(rest)) if w in bodies]
+        while todo:
+            name = todo.pop()
+            if name in live:
+                continue
+            live.add(name)
+            todo.extend(w for w in bodies[name][2] if w in bodies and w not in live)
+        dead = set()
+        for name, (start, end, _) in bodies.items():
+            if name not in live:
+                dead.update(range(start, end))
+        if dead:
+            self.output_lines = [line for i, line in enumerate(lines) if i not in dead]
 
     def _collect_lambdas(self, ast: Any, seen: set = None) -> None:
         """First pass to collect all lambda declarations."""
@@ -656,7 +693,11 @@ class AgoCodeGenerator:
         d = to_dict(ast)
         # Method declaration: has name, params, body
         if "name" in d and "body" in d and "params" in d:
+            start = len(self.output_lines)
             self._generate_function(ast)
+            self.function_spans.append(
+                (str(d["name"]), start, len(self.output_lines))
+            )
 
     def _process_principio(self, ast: Any) -> None:
         """Process the top-level principio rule."""

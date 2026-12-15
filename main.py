@@ -15,7 +15,8 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
+import hashlib
+import shutil
 from pathlib import Path
 
 from src.AgoParser import AgoParser
@@ -35,6 +36,7 @@ PRELUDE_FILE = STDLIB_DIR / "prelude.ago"
 # For output, use XDG_CACHE_HOME or ~/.cache/ago
 CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "ago"
 OUTPUT_DIR = CACHE_DIR / "build"
+BIN_CACHE_DIR = CACHE_DIR / "bin"
 
 # Version
 VERSION = "0.1.0"
@@ -226,76 +228,119 @@ def parse_source(source: str, file_path: Path):
     return ast, semantics
 
 
+def _write_if_changed(path: Path, content: str) -> None:
+    """Write a file only when its content changes (keeps cargo's mtimes stable)."""
+    try:
+        if path.read_text() == content:
+            return
+    except OSError:
+        pass
+    path.write_text(content)
+
+
+def stdlib_fingerprint() -> str:
+    """Hash of the Rust runtime sources, so cached binaries track runtime edits."""
+    h = hashlib.sha256()
+    rust_dir = AGO_HOME / "src" / "rust"
+    for f in sorted((rust_dir / "src").glob("*.rs")) + [rust_dir / "Cargo.toml"]:
+        try:
+            h.update(f.read_bytes())
+        except OSError:
+            pass
+    return h.hexdigest()
+
+
 def setup_build_dir():
     """Set up the build directory with Cargo.toml."""
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    src_dir = OUTPUT_DIR / "src"
-    src_dir.mkdir(parents=True, exist_ok=True)
+    (OUTPUT_DIR / "src").mkdir(parents=True, exist_ok=True)
 
     # Path to the stdlib - either in AGO_HOME (nix) or relative to script
     stdlib_path = AGO_HOME / "src" / "rust"
 
-    # Create Cargo.toml pointing to the stdlib
-    cargo_toml = OUTPUT_DIR / "Cargo.toml"
-    cargo_toml.write_text(f'''[package]
+    _write_if_changed(OUTPUT_DIR / "Cargo.toml", CARGO_TOML.format(stdlib=stdlib_path))
+
+
+# Cargo manifest for generated programs.  The release profile is tuned for
+# the build/run loop: see bench/RESULTS.md for the A/B numbers behind it.
+CARGO_TOML = """[package]
 name = "ago_program"
 version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-ago_stdlib = {{ path = "{stdlib_path}" }}
-''')
+ago_stdlib = {{ path = "{stdlib}" }}
+"""
 
 
 def compile_rust(
     rust_code: str, output_path: Path, quiet: bool = False, verbose: bool = False
 ) -> Path:
-    """Compile Rust code to binary."""
-    # Set up build directory
-    setup_build_dir()
+    """Compile Rust code to a binary at output_path.
 
-    # Write to output/src/main.rs
-    src_dir = OUTPUT_DIR / "src"
-    main_rs = src_dir / "main.rs"
-    main_rs.write_text(rust_code)
+    Binaries are cached by a hash of the generated Rust and the runtime
+    sources, so re-running an unchanged program skips cargo entirely.
+    """
+    key = hashlib.sha256(
+        (rust_code + "\0" + stdlib_fingerprint() + "\0" + VERSION).encode()
+    ).hexdigest()[:32]
+    cached = BIN_CACHE_DIR / key
 
-    if verbose:
-        print_info(f"generated Rust: {main_rs}")
+    if not cached.exists():
+        setup_build_dir()
+        main_rs = OUTPUT_DIR / "src" / "main.rs"
+        _write_if_changed(main_rs, rust_code)
 
-    # Compile with cargo
-    if not quiet:
-        print_info("compiling...")
+        if verbose:
+            print_info(f"generated Rust: {main_rs}")
+        if not quiet:
+            print_info("compiling...")
 
-    result = subprocess.run(
-        ["cargo", "build", "--release"],
-        cwd=OUTPUT_DIR,
-        capture_output=True,
-        text=True,
-    )
+        result = subprocess.run(
+            ["cargo", "build", "--release", "--quiet"],
+            cwd=OUTPUT_DIR,
+            capture_output=True,
+            text=True,
+        )
 
-    if result.returncode != 0:
-        print_error("compilation failed")
-        # Filter out common warnings for cleaner output
-        stderr = result.stderr
-        if not verbose:
-            lines = stderr.split("\n")
-            error_lines = [
-                line for line in lines if "error" in line.lower() or "->" in line
-            ]
-            if error_lines:
-                stderr = "\n".join(error_lines[:20])  # Limit output
-        print(stderr, file=sys.stderr)
-        sys.exit(1)
+        if result.returncode != 0:
+            print_error("compilation failed")
+            # Filter out common warnings for cleaner output
+            stderr = result.stderr
+            if not verbose:
+                lines = stderr.split("\n")
+                error_lines = [
+                    line for line in lines if "error" in line.lower() or "->" in line
+                ]
+                if error_lines:
+                    stderr = "\n".join(error_lines[:20])  # Limit output
+            print(stderr, file=sys.stderr)
+            sys.exit(1)
 
-    # Copy/link to output path
-    exe_path = OUTPUT_DIR / "target" / "release" / "ago_program"
+        BIN_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = cached.with_suffix(f".{os.getpid()}.tmp")
+        shutil.copy2(OUTPUT_DIR / "target" / "release" / "ago_program", tmp)
+        os.replace(tmp, cached)  # atomic: concurrent runs never see half a file
+        _prune_cache()
+    elif verbose:
+        print_info(f"using cached binary {cached}")
 
-    if output_path != exe_path:
-        import shutil
-
-        shutil.copy2(exe_path, output_path)
-
+    if output_path is None:
+        return cached
+    shutil.copy2(cached, output_path)
     return output_path
+
+
+def _prune_cache(keep: int = 64) -> None:
+    """Keep the binary cache bounded (least recently built first out)."""
+    try:
+        entries = sorted(BIN_CACHE_DIR.iterdir(), key=lambda p: p.stat().st_mtime)
+    except OSError:
+        return
+    for old in entries[:-keep]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
 
 
 def run_binary(exe_path: Path) -> int:
@@ -361,19 +406,12 @@ def main():
         sys.exit(0)
 
     # Default: compile and run
-    with tempfile.TemporaryDirectory():
-        exe_path = compile_rust(
-            rust_code,
-            OUTPUT_DIR / "target" / "release" / "ago_program",
-            args.quiet,
-            args.verbose,
-        )
+    exe_path = compile_rust(rust_code, None, args.quiet, args.verbose)
 
-        if not args.quiet:
-            print(c("─" * 40, Colors.DIM), file=sys.stderr)
+    if not args.quiet:
+        print(c("─" * 40, Colors.DIM), file=sys.stderr)
 
-        exit_code = run_binary(exe_path)
-        sys.exit(exit_code)
+    sys.exit(run_binary(exe_path))
 
 
 if __name__ == "__main__":
