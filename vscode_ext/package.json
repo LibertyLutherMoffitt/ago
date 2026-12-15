@@ -5,6 +5,11 @@
   "version": "0.2.0",
   "publisher": "ago-dev",
   "license": "MIT",
+  "icon": "images/ago.png",
+  "galleryBanner": {
+    "color": "#8f1620",
+    "theme": "dark"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/libertyluthermoffitt/ago"
@@ -32,7 +37,11 @@
         "extensions": [
           ".ago"
         ],
-        "configuration": "./language-configuration.json"
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./images/ago-file.svg",
+          "dark": "./images/ago-file.svg"
+        }
       }
     ],
     "grammars": [

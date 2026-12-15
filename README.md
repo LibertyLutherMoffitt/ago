@@ -2,6 +2,8 @@
 
 <div align="center">
 
+<img src="vscode_ext/images/ago.svg" alt="Ago logo: a Roman eagle on an SPQR plaque" width="160">
+
 ```
    ___    ____  ____
   / _ |  / ___// __ \

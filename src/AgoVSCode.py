@@ -49,6 +49,7 @@ def _manifest(pkg: dict) -> str:
     name = escape(pkg.get("displayName", pkg["name"]))
     desc = escape(pkg.get("description", ""))
     engine = escape(pkg["engines"]["vscode"])
+    icon = escape(pkg["icon"]) if pkg.get("icon") else ""
     return f"""<?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
   <Metadata>
@@ -59,14 +60,16 @@ def _manifest(pkg: dict) -> str:
     <Properties>
       <Property Id="Microsoft.VisualStudio.Code.Engine" Value="{engine}" />
       <Property Id="Microsoft.VisualStudio.Code.ExtensionKind" Value="workspace" />
-    </Properties>
+    </Properties>{f"""
+    <Icon>extension/{icon}</Icon>""" if icon else ""}
   </Metadata>
   <Installation>
     <InstallationTarget Id="Microsoft.VisualStudio.Code" />
   </Installation>
   <Dependencies />
   <Assets>
-    <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true" />
+    <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true" />{f"""
+    <Asset Type="Microsoft.VisualStudio.Services.Icons.Default" Path="extension/{icon}" Addressable="true" />""" if icon else ""}
   </Assets>
 </PackageManifest>
 """
@@ -77,6 +80,8 @@ CONTENT_TYPES = """<?xml version="1.0" encoding="utf-8"?>
   <Default Extension=".json" ContentType="application/json" />
   <Default Extension=".js" ContentType="application/javascript" />
   <Default Extension=".md" ContentType="text/markdown" />
+  <Default Extension=".png" ContentType="image/png" />
+  <Default Extension=".svg" ContentType="image/svg+xml" />
   <Default Extension=".vsixmanifest" ContentType="text/xml" />
 </Types>
 """

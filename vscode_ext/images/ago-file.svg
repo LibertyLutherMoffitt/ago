@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Ago</title>
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="38%" r="70%">
+      <stop offset="0" stop-color="#b8232e"/>
+      <stop offset="1" stop-color="#5c0a10"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffe08a"/>
+      <stop offset="0.55" stop-color="#e3ad35"/>
+      <stop offset="1" stop-color="#b07a16"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="248" height="248" rx="44" fill="url(#bg)"/>
+  
+  <g stroke="#4a1d06" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" transform="translate(128 128) scale(1.12) translate(-128 -109)">
+    <g id="wing">
+      <path d="M136 100 C150 86 172 60 206 30 Q211 44 199 56 L222 54 Q221 68 204 78 L228 82 Q224 96 205 103 L224 112 Q216 124 196 126 L210 138 Q196 146 174 140 C162 138 150 136 140 134 Z" fill="url(#gold)"/>
+      
+    </g>
+    <use href="#wing" transform="translate(256 0) scale(-1 1)"/>
+    <path d="M116 158 L104 184 L116 180 L122 188 L128 180 L134 188 L140 180 L152 184 L140 158 Z" fill="url(#gold)"/>
+    <path d="M118 160 L114 178 M138 160 L142 178" fill="none" stroke-width="5"/>
+    <path d="M128 92 C146 96 150 122 146 146 C142 162 134 168 128 168 C122 168 114 162 110 146 C106 122 110 96 128 92 Z" fill="url(#gold)"/>
+    
+    <path d="M140 102 C143 84 138 70 125 65 C114 61 105 64 99 69 C90 69 83 74 81 81 C80 87 82 92 85 94 C87 89 91 86 97 86 L104 86 C107 94 113 100 121 106 Z" fill="url(#gold)"/>
+    <path d="M101 72 Q111 68 121 73" fill="none" stroke-width="2.5"/>
+    <path d="M97 86 L106 83" fill="none" stroke-width="2"/>
+    
+    <circle cx="112" cy="77" r="3" fill="#8f1620" stroke="none"/>
+  </g>
+</svg>

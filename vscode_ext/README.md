@@ -11,6 +11,8 @@ ago vscode --uninstall
 
 ## Features
 
+- The Ago eagle as the extension icon, and a simplified eagle as the file icon
+  for `.ago` files (shown when your file icon theme has no icon for Ago).
 - Syntax highlighting (keywords, Roman numerals, typed names by ending)
 - Live diagnostics from `ago --check --json` as you type (`ago.diagnostics`: `onType` / `onSave` / `off`)
 - **Ago: Run File** (Ctrl/Cmd+F5, or the ▶ button), **Ago: Check File**, **Ago: Show Generated Rust**
