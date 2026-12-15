@@ -14,7 +14,7 @@ pub use functions::{
 };
 pub use iterators::{into_iter, AgoIter};
 pub use operators::{
-    add, add_assign, and, bitwise_and, bitwise_or, bitwise_xor, contains, divide, elvis, greater_equal,
+    add, add_assign, and, idiv, imod, bitwise_and, bitwise_or, bitwise_xor, contains, divide, elvis, greater_equal,
     greater_than, less_equal, less_than, modulo, multiply, not, or, slice, sliceto, subtract,
     unary_minus, unary_plus,
 };

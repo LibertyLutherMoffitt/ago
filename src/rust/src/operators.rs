@@ -165,6 +165,28 @@ macro_rules! int_div_op {
 int_div_op!(divide, /);
 int_div_op!(modulo, %);
 
+/// Native `/` used by codegen fast paths; same result and panics as `divide`.
+#[inline]
+pub fn idiv(a: i128, b: i128) -> i128 {
+    if let (Ok(x), Ok(y)) = (i64::try_from(a), i64::try_from(b)) {
+        if y != 0 && !(x == i64::MIN && y == -1) {
+            return (x / y) as i128;
+        }
+    }
+    a / b
+}
+
+/// Native `%` used by codegen fast paths; same result and panics as `modulo`.
+#[inline]
+pub fn imod(a: i128, b: i128) -> i128 {
+    if let (Ok(x), Ok(y)) = (i64::try_from(a), i64::try_from(b)) {
+        if y != 0 && !(x == i64::MIN && y == -1) {
+            return (x % y) as i128;
+        }
+    }
+    a % b
+}
+
 /// `target = target + right`, in place.  Strings and lists are appended to
 /// instead of rebuilt, so accumulating loops are linear, not quadratic.
 #[inline]

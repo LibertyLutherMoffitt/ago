@@ -8,6 +8,8 @@ equivalent Rust code using the ago_stdlib runtime library.
 import re
 from typing import Any, Optional
 
+from src.AgoFastPath import fast_cond, fast_value
+
 
 def to_dict(node: Any) -> dict:
     """Convert an AST node to a dict for easier access."""
@@ -708,7 +710,7 @@ class AgoCodeGenerator:
         self.emit_raw("    slice, sliceto, contains, elvis,")
         self.emit_raw("    unary_minus, unary_plus,")
         self.emit_raw("    get, set, inseri, removium, validate_list_type, into_iter,")
-        self.emit_raw("    get_field, set_field, put, validate_list, add_assign, OutputGuard,")
+        self.emit_raw("    get_field, set_field, put, validate_list, add_assign, OutputGuard, idiv, imod,")
         self.emit_raw("    dici, apertu, species, exei, aequalam, scribi, audies")
         self.emit_raw("};")
         self.emit_raw("use std::collections::HashMap;")
@@ -1239,7 +1241,7 @@ class AgoCodeGenerator:
             elem_type = list_elem_types[new_suffix]
             expr = f'validate_list({self._ensure_owned(expr)}, "{elem_type}")'
 
-        self.emit(f"let mut {var_name} = {expr};")
+        self.emit(f"let mut {var_name} = {fast_value(expr)};")
         self.declared_vars.add(var_name)
 
     def _generate_reassignment(self, stmt: Any) -> None:
@@ -1309,9 +1311,14 @@ class AgoCodeGenerator:
             # `x = add(&x, rhs)` -> append in place (linear string building)
             head = f"add(&{var_name}, "
             if uses == 1 and expr.startswith(head) and _closes_at_end(expr, 3):
-                self.emit(f"add_assign(&mut {var_name}, {expr[len(head):-1]});")
+                rhs = expr[len(head):-1]
+                if rhs.startswith("&"):
+                    fast = fast_value(rhs[1:])
+                    if fast != rhs[1:]:
+                        rhs = f"&{fast}"
+                self.emit(f"add_assign(&mut {var_name}, {rhs});")
                 return
-            self.emit(f"{var_name} = {expr};")
+            self.emit(f"{var_name} = {fast_value(expr)};")
 
     def _generate_indexing(self, index_node: Any) -> str:
         """Generate index expression."""
@@ -1366,12 +1373,12 @@ class AgoCodeGenerator:
             expr = self._generate_expr(value)
             # Return needs an owned value
             expr = self._move_out(self._ensure_owned(expr))
-            self.emit(f"return {expr};")
+            self.emit(f"return {fast_value(expr)};")
         elif d.get("value"):
             expr = self._generate_expr(d["value"])
             # Return needs an owned value
             expr = self._move_out(self._ensure_owned(expr))
-            self.emit(f"return {expr};")
+            self.emit(f"return {fast_value(expr)};")
         else:
             self.emit("return AgoType::Null;")
 
@@ -1382,7 +1389,7 @@ class AgoCodeGenerator:
         cond = d.get("cond")
         cond_expr = self._generate_expr(cond)
 
-        self.emit(f"if matches!({cond_expr}, AgoType::Bool(true)) {{")
+        self.emit(f"if {fast_cond(cond_expr)} {{")
         self.indent_level += 1
         self._process_block(d.get("then"))
         self.indent_level -= 1
@@ -1408,7 +1415,7 @@ class AgoCodeGenerator:
                 if elif_cond:
                     elif_expr = self._generate_expr(elif_cond)
                     self.emit(
-                        f"}} else if matches!({elif_expr}, AgoType::Bool(true)) {{"
+                        f"}} else if {fast_cond(elif_expr)} {{"
                     )
                     self.indent_level += 1
                     if elif_body:
@@ -1433,7 +1440,7 @@ class AgoCodeGenerator:
         cond = d.get("cond")
         cond_expr = self._generate_expr(cond)
 
-        self.emit(f"while matches!({cond_expr}, AgoType::Bool(true)) {{")
+        self.emit(f"while {fast_cond(cond_expr)} {{")
         self.indent_level += 1
         self._process_block(d.get("body"))
         self.indent_level -= 1
