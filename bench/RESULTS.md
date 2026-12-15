@@ -65,7 +65,10 @@ against Ago's.
 
 - `bench/ab_parser.py` checks that the new parser's AST equals TatSu's on every
   test file, the prelude, 433 recorded parse calls and 3000 fuzzed programs
-  (0 mismatches).
+  (0 mismatches). The one intended difference is that lines holding only spaces
+  are now accepted inside blocks and struct literals (TatSu rejected them).
+  The tool counts these as "extension" after checking that TatSu gives the same
+  tree once those lines are emptied.
 - `bench/codegen_snapshot.py` hashes the generated Rust and diagnostics for 658
   programs. Dead-code removal kept all of them byte-identical.
 - `test/test_fastpath.py` covers the guarded native fast paths: rewriting,

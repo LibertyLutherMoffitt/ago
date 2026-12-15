@@ -227,6 +227,22 @@ class _Parser:
         r = self.nl(p)
         return r if r is not None else (None, p)
 
+    def opt_nls(self, p: int):
+        """``[nl]``, extended to swallow following blank lines that hold only
+        spaces or comments (TatSu's grammar rejected ``{`` + blank line +
+        statement).  Extra groups are merged into one closure, so inputs the
+        old grammar accepted produce an identical tree."""
+        r = self.nl(p)
+        if r is None:
+            return None, p
+        items, p = r
+        while True:
+            r = self.nl(p)
+            if r is None:
+                return items, p
+            items.extend(r[0])
+            p = r[1]
+
     def nl_plus(self, p: int):
         """``{ nl }+`` -> closure of nl closures."""
         r = self.nl(p)
@@ -449,7 +465,7 @@ class _Parser:
         elifs = closure()
         while True:
             it: list = []
-            nlnode, q = self.opt_nl(e)
+            nlnode, q = self.opt_nls(e)
             if nlnode is not None:
                 it.append(nlnode)
             q = self.tok(q, "aluid")
@@ -467,7 +483,7 @@ class _Parser:
             elifs.append(it)
             e = r2[1]
         node["elifs"] = elifs
-        _, q = self.opt_nl(e)
+        _, q = self.opt_nls(e)
         q = self.tok(q, "aluid")
         if q >= 0:
             r = self.block(q)
@@ -480,12 +496,12 @@ class _Parser:
         e = self.tok(p, "{")
         if e < 0:
             return None
-        _, e = self.opt_nl(e)
+        _, e = self.opt_nls(e)
         stmts = None
         r = self.statement_list(e, lam)
         if r is not None:
             stmts, e = r
-        _, e = self.opt_nl(e)
+        _, e = self.opt_nls(e)
         e = self.tok(e, "}")
         if e < 0:
             return None
@@ -770,14 +786,14 @@ class _Parser:
         if e < 0:
             return None
         cst: list = ["{"]
-        node, e = self.opt_nl(e)
+        node, e = self.opt_nls(e)
         if node is not None:
             cst.append(node)
         r = self.mapcontent(e)
         if r is not None:
             cst.append(r[0])
             e = r[1]
-        node, e = self.opt_nl(e)
+        node, e = self.opt_nls(e)
         if node is not None:
             cst.append(node)
         e = self.tok(e, "}")
@@ -789,7 +805,7 @@ class _Parser:
     def mapcontent(self, p: int):
         p = self.skip(self.text, p).end()
         cst: list = []
-        node, e = self.opt_nl(p)
+        node, e = self.opt_nls(p)
         if node is not None:
             cst.append(node)
         r = self.pat(_STR, e, "<string>")
@@ -811,7 +827,7 @@ class _Parser:
         if q >= 0:
             # option 1: key ':' item ',' [nl] [mapcontent]
             cst1 = cst + [","]
-            node, q = self.opt_nl(q)
+            node, q = self.opt_nls(q)
             if node is not None:
                 cst1.append(node)
             r = self.mapcontent(q)
@@ -820,7 +836,7 @@ class _Parser:
                 q = r[1]
             return tuple(cst1), q
         # option 2: key ':' item [nl]
-        node, e = self.opt_nl(e)
+        node, e = self.opt_nls(e)
         if node is not None:
             cst.append(node)
         return tuple(cst), e

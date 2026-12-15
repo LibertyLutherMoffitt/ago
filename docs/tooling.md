@@ -51,5 +51,3 @@
   (see `bench/RESULTS.md`).
 - **Typed list literals.** Use `BoolList` / `IntList` storage with equality
   that ignores the representation.
-- **Fix a parser quirk.** A whitespace-only line directly after `{` fails to
-  parse. This was inherited from the TatSu grammar and kept for A/B parity.

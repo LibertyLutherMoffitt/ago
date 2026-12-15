@@ -14,6 +14,7 @@ tuple/list/str shapes) or both must reject the input.
 from __future__ import annotations
 
 import argparse
+import re
 import json
 import random
 import sys
@@ -55,9 +56,12 @@ def run(parser, text, rule):
         return False, type(e).__name__
 
 
+_BLANK_WS = re.compile(r"^[ \t]+$", re.M)
+
+
 def compare(cases, label):
     old, new = OldParser(), NewParser()
-    bad = 0
+    bad = extended = 0
     t_old = t_new = 0.0
     for text, rule in cases:
         t0 = time.perf_counter()
@@ -69,12 +73,19 @@ def compare(cases, label):
         t_new += t2 - t1
         if ok_old is None:
             continue
+        if ok_old is False and ok_new:
+            # Intended extension: blank lines holding only spaces are accepted
+            # inside blocks/structs.  Check TatSu agrees once they are emptied.
+            ok_fix, c = run(old, _BLANK_WS.sub("", text), rule)
+            if ok_fix and c == b:
+                extended += 1
+                continue
         if ok_old != ok_new or (ok_old and a != b):
             bad += 1
             if bad <= 5:
                 print(f"--- MISMATCH ({rule}) old_ok={ok_old} new_ok={ok_new}")
                 print(text if len(text) < 600 else text[:600] + "...")
-    print(f"{label}: {len(cases)} cases, {bad} mismatches | "
+    print(f"{label}: {len(cases)} cases, {bad} mismatches, {extended} extension | "
           f"tatsu {t_old:.2f}s  new {t_new:.3f}s  ({t_old / max(t_new, 1e-9):.0f}x)")
     return bad
 
