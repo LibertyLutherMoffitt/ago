@@ -8,7 +8,7 @@
 | `ago file.ago --check [--json]` | Type-check only; `--json` prints diagnostics for editors and CI. |
 | `ago file.ago --emit=rust` / `--emit=bin -o out` | Print the generated Rust, or build a standalone binary. |
 | `ago vscode [--editor code\|codium\|cursor\|code-insiders] [--vsix out.vsix] [--uninstall]` | Install the VS Code extension: highlighting, snippets, live diagnostics, and the language server features below, with Run / Check / Show Rust / Format commands. |
-| `ago fmt [--check] [PATH...]` | Format files (indentation, spacing, blank lines); `--check` for CI. Refuses any result that would compile to different Rust. |
+| `ago fmt [--check] [PATH...]` | Format files (indentation, spacing around commas and operators, blank lines); `--check` for CI. Refuses any result that would compile to different Rust. |
 | `ago test [PATH...] [-k TEXT]` | Run every top-level `test...` function with no parameters, each as its own program; `affirmi` and `aequalitasi` in the prelude are the assertions. |
 | `ago watch FILE` / `ago watch --test [PATH]` | Re-run a file, or the tests, whenever an `.ago` file changes. |
 | `ago doc [FILE...] [-o DIR] [--html]` | Reference pages from the `#` comments above `des`; with no FILE, the standard library. |
@@ -27,8 +27,6 @@
    make benchmarking a first-class command.
 4. **Running programs in the playground.** It shows errors and Rust today;
    running needs a server with rustc, or an interpreter backend.
-5. **A formatter that also spaces operators.** `ago fmt` leaves operators alone
-   because `-` can be unary; doing it needs the parser's tokens, not lines.
 
 ## Compiler work these tools would benefit from
 

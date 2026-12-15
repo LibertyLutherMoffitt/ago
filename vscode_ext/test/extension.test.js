@@ -132,7 +132,7 @@ async function withServer() {
 
   const messy = doc(file, "xa:=1\nsi xa>0 {\ndici(xes)\n}\n");
   const fmt = await providers.format.provideDocumentFormattingEdits(messy);
-  assert.strictEqual(fmt[0].newText, "xa := 1\nsi xa>0 {\n    dici(xes)\n}\n");
+  assert.strictEqual(fmt[0].newText, "xa := 1\nsi xa > 0 {\n    dici(xes)\n}\n");
 
   ctx.subscriptions.forEach((s) => s.dispose && s.dispose());
 }

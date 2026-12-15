@@ -383,7 +383,9 @@ ago playground --serve      # Build and open the browser playground
 ```
 
 **Formatting.** `ago fmt` indents by braces (4 spaces), trims trailing space,
-limits blank lines, and spaces commas and `:=`. It never touches strings or
+limits blank lines, and spaces commas, `:=`, binary operators and braces
+(`xa = ya - 1`, `} aluid {`) while calls, indexes, unary minus and ranges stay
+tight (`fa(-1)`, `xaem[0]`, `0..X`). It never touches strings or
 comments, and it compiles the file before and after and refuses to write a
 result that would compile to different Rust.
 
