@@ -1,8 +1,6 @@
 # Ago
-# Ago Language Support
 
 <div align="center">
-This extension provides syntax highlighting for the Ago programming language (`.ago` files).
 
 ```
    ___    ____  ____
@@ -10,11 +8,8 @@ This extension provides syntax highlighting for the Ago programming language (`.
  / __ | / (_ // /_/ /
 /_/ |_| \___/ \____/
 ```
-## Features
 
 **A Latin-inspired programming language that transpiles to Rust**
-*   Syntax highlighting for keywords, operators, strings, numbers, and comments.
-*   Bracket matching and autoclosing.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -46,14 +41,25 @@ nix profile install github:libertyluthermoffitt/ago
 
 ### From Source
 
-Requirements: Python 3.11+, Rust/Cargo, [TatSu](https://pypi.org/project/TatSu/)
+Requirements: Python 3.11+ and Rust/Cargo. There are no Python dependencies.
 
 ```bash
 git clone https://github.com/libertyluthermoffitt/ago
 cd ago
-pip install tatsu
 python main.py hello.ago
 ```
+
+### Editor support
+
+```bash
+ago vscode                    # install the VS Code extension
+ago vscode --editor codium    # or code-insiders / cursor
+ago vscode --vsix ago.vsix    # just build the .vsix
+```
+
+The extension adds syntax highlighting, snippets, live diagnostics, hover help
+for keywords and type endings, an outline, and **Ago: Run** (Ctrl/Cmd+F5),
+**Ago: Check** and **Ago: Show Generated Rust**.
 
 ## Quick Start
 
@@ -113,6 +119,30 @@ des geta() {
 
 xae := getae()     # Calls geta(), casts result to float
 ```
+
+The same conversion happens whenever a value enters a name with a type ending:
+function parameters, return values, declarations, reassignments, loop
+variables and lambda parameters. A name's ending therefore always describes
+what it holds:
+
+```go
+des dupla(na) {    # na is an int parameter
+    redeo na * 2
+}
+bium := 2.7
+dupla(bium)        # 2.7 is converted to 2 on entry, so this returns 4
+
+ka := bium         # 2
+pro ja in [1.9, "3"] { dici(jes) }   # ja is 1, then 3
+```
+
+Two exceptions:
+- `inanis` is never converted. It is Ago's "no value" for every type, so
+  `xa := [1, 2].invena(9)` is `inanis`, not 0.
+- Lists keep their representation; element types are checked separately.
+
+A conversion that is impossible, such as `"s"` into an `-a` name, stops the
+program with a runtime error.
 
 ### Variables
 
@@ -254,10 +284,22 @@ pro ia in 1.<5 { }     # Exclusive: 1, 2, 3, 4
 ```bash
 ago <file.ago>              # Compile and run
 ago <file.ago> --check      # Check for errors only
+ago <file.ago> --check --json  # Machine-readable diagnostics
 ago <file.ago> --emit=rust  # Output generated Rust code
 ago <file.ago> --emit=bin -o prog  # Compile to binary
 ago <file.ago> --ast        # Print AST (debugging)
+ago vscode                  # Install the VS Code extension
 ```
+
+Compiled binaries are cached in `~/.cache/ago/bin`, keyed by the hash of the
+generated Rust, so re-running an unchanged program skips cargo entirely.
+
+## Performance
+
+Compared with hand-written CPython, Ago programs run 1.8–12× faster. Against
+hand-written Rust they range from on par (struct updates) to about 17× slower
+(the sieve), because every value is a dynamically typed `AgoType`. See
+[docs/tooling.md](docs/tooling.md) for planned tooling.
 
 ## How It Works
 
@@ -266,7 +308,7 @@ Ago is a **transpiler** that converts Ago source code to Rust:
 ```
 ┌─────────────┐     ┌──────────────┐     ┌─────────────┐     ┌──────────────┐
 │  Ago Source │ ──▶ │    Parser    │ ──▶ │  Semantic   │ ──▶ │     Code     │
-│   (.ago)    │     │   (TatSu)    │     │   Checker   │     │  Generator   │
+│   (.ago)    │     │(hand-written)│     │   Checker   │     │  Generator   │
 └─────────────┘     └──────────────┘     └─────────────┘     └──────────────┘
                                                                      │
                                                                      ▼
@@ -304,8 +346,10 @@ nix run .#check-fmt
 ago/
 ├── main.py              # CLI entry point
 ├── src/
-│   ├── Ago.g4           # Grammar (TatSu PEG)
-│   ├── AgoParser.py     # Generated parser
+│   ├── Ago.g4           # Grammar specification (PEG)
+│   ├── AgoParser.py     # Hand-written recursive-descent parser
+│   ├── AgoFastPath.py   # Native-int fast paths for generated Rust
+│   ├── AgoVSCode.py     # `ago vscode` installer
 │   ├── AgoSemanticChecker.py  # Type checking & validation
 │   ├── AgoCodeGenerator.py    # Rust code generation
 │   └── rust/            # Ago standard library (Rust)
@@ -315,6 +359,7 @@ ago/
 │           ├── functions.rs
 │           └── casting.rs
 ├── test/                # Test suite
+├── vscode_ext/          # VS Code extension
 └── flake.nix           # Nix package definition
 ```
 
@@ -326,4 +371,3 @@ MIT License - see [LICENSE](LICENSE) for details.
 
 - [GitHub Repository](https://github.com/libertyluthermoffitt/ago)
 - [Standard Library Documentation](docs/stdlib.md)
-You can install this extension by packaging it into a `.vsix` file and installing it manually in VS Code.

@@ -3,7 +3,7 @@
 from textwrap import dedent
 
 import pytest
-from tatsu.exceptions import FailedParse
+from src.AgoParser import FailedParse
 
 from src.AgoParser import AgoParser
 
@@ -647,3 +647,19 @@ def test_struct_access_nested_with_space(parser):
     """)
     ast = parser.parse(src)
     assert ast is not None
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        "si verum {\n    \n    xa := 1\n}\n",
+        "des fa() {\n\t\n    redeo 1\n  \n}\n",
+        "si verum {\n    xa := 1\n}\n   \naluid {\n    xa := 2\n}\n",
+        'pu := {\n  \n "xa": 1,\n   \n "ya": 2\n  \n}\n',
+    ],
+)
+def test_whitespace_only_blank_lines(parser, src):
+    """Lines holding only spaces/tabs are as good as empty lines."""
+    assert parser.parse(src) == parser.parse(
+        "\n".join("" if not ln.strip() else ln for ln in src.split("\n"))
+    )

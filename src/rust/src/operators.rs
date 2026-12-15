@@ -2,6 +2,14 @@ use crate::types::{AgoRange, AgoType};
 
 // --- Operator Functions ---
 
+/// Type-error panic kept out of line so inlined operator fast paths stay
+/// small (the formatting machinery is not duplicated into every caller).
+#[cold]
+#[inline(never)]
+fn type_panic(what: &str, left: &AgoType, right: &AgoType) -> ! {
+    panic!("{} {:?} and {:?}", what, left, right)
+}
+
 macro_rules! numeric_op {
     ($name:ident, $op:tt) => {
         #[inline]
@@ -11,7 +19,7 @@ macro_rules! numeric_op {
                 (AgoType::Float(a), AgoType::Int(b)) => AgoType::Float(a $op (*b as f64)),
                 (AgoType::Int(a), AgoType::Float(b)) => AgoType::Float((*a as f64) $op b),
                 (AgoType::Int(a), AgoType::Int(b)) => AgoType::Int(a $op b),
-                _ => panic!("Cannot perform numeric operation on {:?} and {:?}", left, right),
+                _ => type_panic("Cannot perform numeric operation on", left, right),
             }
         }
     };
@@ -38,7 +46,7 @@ macro_rules! comparison_op {
                 (AgoType::Int(a), AgoType::Float(b)) => &(*a as f64) $op b,
                 (AgoType::Int(a), AgoType::Int(b)) => a $op b,
                 (AgoType::String(a), AgoType::String(b)) => a $op b,
-                _ => panic!("Cannot perform comparison on {:?} and {:?}", left, right),
+                _ => type_panic("Cannot perform comparison on", left, right),
             };
             AgoType::Bool(result)
         }
@@ -46,9 +54,10 @@ macro_rules! comparison_op {
 }
 
 /// Implements the '..' operator for inclusive ranges.
+#[inline]
 pub fn slice(left: &AgoType, right: &AgoType) -> AgoType {
     match (left, right) {
-        (AgoType::Int(start), AgoType::Int(end)) => AgoType::Range(AgoRange {
+        (AgoType::Int(start), AgoType::Int(end)) => AgoType::range(AgoRange {
             start: *start,
             end: *end,
             inclusive: true,
@@ -61,9 +70,10 @@ pub fn slice(left: &AgoType, right: &AgoType) -> AgoType {
 }
 
 /// Implements the '.<' operator for exclusive ranges.
+#[inline]
 pub fn sliceto(left: &AgoType, right: &AgoType) -> AgoType {
     match (left, right) {
-        (AgoType::Int(start), AgoType::Int(end)) => AgoType::Range(AgoRange {
+        (AgoType::Int(start), AgoType::Int(end)) => AgoType::range(AgoRange {
             start: *start,
             end: *end,
             inclusive: false,
@@ -75,9 +85,39 @@ pub fn sliceto(left: &AgoType, right: &AgoType) -> AgoType {
     }
 }
 
+/// Native bounds for `pro x in a..b` / `pro x in a.<b` loops over a range
+/// literal. Same error as `slice`/`sliceto` for non-integers.
+#[inline]
+pub fn int_range(left: &AgoType, right: &AgoType, inclusive: bool) -> std::ops::RangeInclusive<i128> {
+    match (left, right) {
+        (AgoType::Int(start), AgoType::Int(end)) => {
+            if inclusive {
+                *start..=*end
+            } else if *end == i128::MIN {
+                1..=0
+            } else {
+                *start..=(*end - 1)
+            }
+        }
+        _ => panic!(
+            "Range operators can only be used with integers, but got {:?} and {:?}",
+            left, right
+        ),
+    }
+}
+
 /// Implements the '+' operator.
 /// Handles numeric addition, string concatenation, and list concatenation.
+#[inline]
 pub fn add(left: &AgoType, right: &AgoType) -> AgoType {
+    if let (AgoType::Int(a), AgoType::Int(b)) = (left, right) {
+        return AgoType::Int(a + b);
+    }
+    add_slow(left, right)
+}
+
+#[inline(never)]
+fn add_slow(left: &AgoType, right: &AgoType) -> AgoType {
     match (left, right) {
         // Numeric
         (AgoType::Float(a), AgoType::Float(b)) => AgoType::Float(a + b),
@@ -86,7 +126,12 @@ pub fn add(left: &AgoType, right: &AgoType) -> AgoType {
         (AgoType::Int(a), AgoType::Int(b)) => AgoType::Int(a + b),
 
         // String concat
-        (AgoType::String(a), AgoType::String(b)) => AgoType::String(format!("{}{}", a, b)),
+        (AgoType::String(a), AgoType::String(b)) => {
+            let mut s = String::with_capacity(a.len() + b.len());
+            s.push_str(a);
+            s.push_str(b);
+            AgoType::String(s)
+        }
 
         // List concat
         (AgoType::IntList(a), AgoType::IntList(b)) => {
@@ -121,8 +166,97 @@ pub fn add(left: &AgoType, right: &AgoType) -> AgoType {
 
 numeric_op!(subtract, -);
 numeric_op!(multiply, *);
-numeric_op!(divide, /);
-numeric_op!(modulo, %);
+/// i128 division is a library call (~10x slower than i64); most values fit
+/// in i64, so divide there when that is exact.  i64::MIN / -1 overflows i64
+/// but not i128, so it takes the slow path.
+macro_rules! int_div_op {
+    ($name:ident, $op:tt) => {
+        #[inline]
+        pub fn $name(left: &AgoType, right: &AgoType) -> AgoType {
+            match (left, right) {
+                (AgoType::Int(a), AgoType::Int(b)) => {
+                    if let (Ok(x), Ok(y)) = (i64::try_from(*a), i64::try_from(*b)) {
+                        if y != 0 && !(x == i64::MIN && y == -1) {
+                            return AgoType::Int((x $op y) as i128);
+                        }
+                    }
+                    AgoType::Int(a $op b)
+                }
+                (AgoType::Float(a), AgoType::Float(b)) => AgoType::Float(a $op b),
+                (AgoType::Float(a), AgoType::Int(b)) => AgoType::Float(a $op (*b as f64)),
+                (AgoType::Int(a), AgoType::Float(b)) => AgoType::Float((*a as f64) $op b),
+                _ => type_panic("Cannot perform numeric operation on", left, right),
+            }
+        }
+    };
+}
+
+int_div_op!(divide, /);
+int_div_op!(modulo, %);
+
+/// Native `/` used by codegen fast paths; same result and panics as `divide`.
+#[inline]
+pub fn idiv(a: i128, b: i128) -> i128 {
+    if let (Ok(x), Ok(y)) = (i64::try_from(a), i64::try_from(b)) {
+        if y != 0 && !(x == i64::MIN && y == -1) {
+            return (x / y) as i128;
+        }
+    }
+    a / b
+}
+
+/// Native `%` used by codegen fast paths; same result and panics as `modulo`.
+#[inline]
+pub fn imod(a: i128, b: i128) -> i128 {
+    if let (Ok(x), Ok(y)) = (i64::try_from(a), i64::try_from(b)) {
+        if y != 0 && !(x == i64::MIN && y == -1) {
+            return (x % y) as i128;
+        }
+    }
+    a % b
+}
+
+/// `target = target + right`, in place.  Strings and lists are appended to
+/// instead of rebuilt, so accumulating loops are linear, not quadratic.
+#[inline]
+pub fn add_assign(target: &mut AgoType, right: &AgoType) {
+    match (&mut *target, right) {
+        (AgoType::Int(a), AgoType::Int(b)) => *a += *b,
+        (AgoType::Float(a), AgoType::Float(b)) => *a += *b,
+        (AgoType::Float(a), AgoType::Int(b)) => *a += *b as f64,
+        (AgoType::String(a), AgoType::String(b)) => a.push_str(b),
+        (AgoType::IntList(a), AgoType::IntList(b)) => a.extend_from_slice(b),
+        (AgoType::FloatList(a), AgoType::FloatList(b)) => a.extend_from_slice(b),
+        (AgoType::BoolList(a), AgoType::BoolList(b)) => a.extend_from_slice(b),
+        (AgoType::StringList(a), AgoType::StringList(b)) => a.extend_from_slice(b),
+        (AgoType::ListAny(a), AgoType::ListAny(b)) => a.extend_from_slice(b),
+        _ => *target = add(target, right),
+    }
+}
+
+/// `add_assign` into a typed name: only the general (type-changing) arm
+/// needs converting back to the name's type, so the fast arms stay as-is.
+#[inline]
+pub fn add_assign_as(target: &mut AgoType, right: &AgoType, t: crate::types::TargetType) {
+    match (&mut *target, right) {
+        (AgoType::Int(a), AgoType::Int(b)) => *a += *b,
+        (AgoType::Float(a), AgoType::Float(b)) => *a += *b,
+        (AgoType::Float(a), AgoType::Int(b)) => *a += *b as f64,
+        (AgoType::String(a), AgoType::String(b)) => a.push_str(b),
+        (AgoType::IntList(a), AgoType::IntList(b)) => a.extend_from_slice(b),
+        (AgoType::FloatList(a), AgoType::FloatList(b)) => a.extend_from_slice(b),
+        (AgoType::BoolList(a), AgoType::BoolList(b)) => a.extend_from_slice(b),
+        (AgoType::StringList(a), AgoType::StringList(b)) => a.extend_from_slice(b),
+        (AgoType::ListAny(a), AgoType::ListAny(b)) => a.extend_from_slice(b),
+        _ => add_assign_as_slow(target, right, t),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn add_assign_as_slow(target: &mut AgoType, right: &AgoType, t: crate::types::TargetType) {
+    *target = crate::casting::conform(add(target, right), t);
+}
 
 comparison_op!(greater_than, >);
 comparison_op!(greater_equal, >=);
@@ -134,6 +268,7 @@ bitwise_op!(bitwise_or, |);
 bitwise_op!(bitwise_xor, ^);
 
 /// Implements the logical 'and' operator. Panics if inputs are not booleans.
+#[inline]
 pub fn and(left: &AgoType, right: &AgoType) -> AgoType {
     match (left, right) {
         (AgoType::Bool(a), AgoType::Bool(b)) => AgoType::Bool(*a && *b),
@@ -142,6 +277,7 @@ pub fn and(left: &AgoType, right: &AgoType) -> AgoType {
 }
 
 /// Implements the logical 'or' operator. Panics if inputs are not booleans.
+#[inline]
 pub fn or(left: &AgoType, right: &AgoType) -> AgoType {
     match (left, right) {
         (AgoType::Bool(a), AgoType::Bool(b)) => AgoType::Bool(*a || *b),
@@ -150,6 +286,7 @@ pub fn or(left: &AgoType, right: &AgoType) -> AgoType {
 }
 
 /// Implements the unary 'not' operator.
+#[inline]
 pub fn not(val: &AgoType) -> AgoType {
     match val {
         AgoType::Bool(a) => AgoType::Bool(!a),
@@ -158,6 +295,7 @@ pub fn not(val: &AgoType) -> AgoType {
 }
 
 /// Implements the unary '-' operator.
+#[inline]
 pub fn unary_minus(val: &AgoType) -> AgoType {
     match val {
         AgoType::Int(a) => AgoType::Int(-a),
@@ -167,6 +305,7 @@ pub fn unary_minus(val: &AgoType) -> AgoType {
 }
 
 /// Implements the unary '+' operator (generally a no-op).
+#[inline]
 pub fn unary_plus(val: &AgoType) -> AgoType {
     match val {
         AgoType::Int(_) | AgoType::Float(_) => val.clone(),

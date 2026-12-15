@@ -481,7 +481,6 @@ resultes := "hello".processes().convertes()
     assert errors == []
 
 
-@pytest.mark.xfail(reason="Method chain receiver type validation not yet implemented")
 def test_method_chain_validates_receiver_type():
     """Method chain should validate receiver type matches first param."""
     src = """
@@ -495,7 +494,6 @@ resulta := {keya: 1}.processa()
     assert any("expects first argument" in str(e) or "type" in str(e) for e in errors)
 
 
-@pytest.mark.xfail(reason="Method chain argument count validation not yet implemented")
 def test_method_chain_validates_arg_count():
     """Method chain should validate argument count (including receiver)."""
     src = """
@@ -507,6 +505,21 @@ resulta := 1.processa(2)
     errors = run_semantics(src)
     assert len(errors) >= 1
     assert any("expects 3 argument" in str(e) for e in errors)
+
+
+def test_else_branch_is_checked():
+    """The plain `aluid { }` branch is checked like the others."""
+    src = """
+si verum {
+    yu := {xa: 1}
+} aluid {
+    dici(yu.es())
+    dici(nonexistentes)
+}
+"""
+    errors = [str(e) for e in run_semantics(src)]
+    assert any("'yu'" in e for e in errors)
+    assert any("'nonexistentes'" in e for e in errors)
 
 
 # ---------- FUNCTION PARAM CHECKING ----------
@@ -783,3 +796,22 @@ des makeo() {
     errors = run_semantics(src)
     assert len(errors) == 1
     assert "no return statement" in str(errors[0])
+
+
+def test_call_result_type_comes_from_function_name():
+    """A call's type is its function's ending, so `+` with it is checked."""
+    src = """
+des nomes() {
+    redeo "n"
+}
+des listuum() {
+    redeo [1]
+}
+xes := nomes() + 1
+ya := 1 + listuum()
+za := nomes()
+"""
+    errors = [str(e) for e in run_semantics(src)]
+    assert not any("'xes'" in e for e in errors)  # string + int is a string
+    assert any("'list_any' is not a numeric type" in e for e in errors)
+    assert any("'za'" in e and "string" in e for e in errors)

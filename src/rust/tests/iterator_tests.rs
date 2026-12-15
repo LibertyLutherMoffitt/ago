@@ -40,7 +40,7 @@ fn test_iter_string() {
 
 #[test]
 fn test_iter_range_inclusive() {
-    let range = AgoType::Range(AgoRange {
+    let range = AgoType::range(AgoRange {
         start: 1,
         end: 3,
         inclusive: true,
@@ -54,7 +54,7 @@ fn test_iter_range_inclusive() {
 
 #[test]
 fn test_iter_range_exclusive() {
-    let range = AgoType::Range(AgoRange {
+    let range = AgoType::range(AgoRange {
         start: 1,
         end: 3,
         inclusive: false,
@@ -68,7 +68,7 @@ fn test_iter_range_exclusive() {
 #[test]
 fn test_iter_range_empty() {
     // Inclusive empty
-    let range1 = AgoType::Range(AgoRange {
+    let range1 = AgoType::range(AgoRange {
         start: 5,
         end: 1,
         inclusive: true,
@@ -77,7 +77,7 @@ fn test_iter_range_empty() {
     assert_eq!(iter1.next(), None);
 
     // Exclusive empty
-    let range2 = AgoType::Range(AgoRange {
+    let range2 = AgoType::range(AgoRange {
         start: 5,
         end: 5,
         inclusive: false,

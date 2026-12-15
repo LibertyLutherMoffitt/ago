@@ -218,6 +218,9 @@ class AgoSemanticChecker:
     def __init__(self):
         self.sym_table = SymbolTable()
         self.errors: list[SemanticError] = []
+        # method-call nodes already checked (id -> node; holding the node
+        # keeps its id from being reused)
+        self._validated_method_calls: dict[int, Any] = {}
         self.loop_depth: int = 0
         self.current_function: Optional[Symbol] = None
         # Track lambda context: None if not in lambda, else the Symbol for the lambda
@@ -274,9 +277,6 @@ class AgoSemanticChecker:
         """Record a semantic error."""
         line, col = get_node_location(node) if node else (None, None)
         self.errors.append(SemanticError(message, line, col, node))
-
-    def has_errors(self) -> bool:
-        return len(self.errors) > 0
 
     # --- Type Inference ---
 
@@ -464,15 +464,6 @@ class AgoSemanticChecker:
                 return self.infer_expr_type(paren[1])
             return self.infer_expr_type(paren)
 
-        # List literal
-        if d.get("list") is not None:
-            return self._infer_list_type(d["list"])
-
-        # Map/struct literal - check for mapstruct key or list pattern ['{', ..., '}']
-        if d.get("mapstruct") is not None:
-            self._validate_mapstruct(d["mapstruct"], node)
-            return "struct"
-
         # Check if this is a mapstruct as a list pattern
         mapstruct_content = self._get_mapstruct_content(node)
         if mapstruct_content is not None:
@@ -486,18 +477,6 @@ class AgoSemanticChecker:
         # New postfix structure (base + ops for indexing and method chains)
         if d.get("base") is not None:
             return self._infer_postfix_type(d, node)
-
-        # Method chain (a.b().c(d) = c(b(a), d)) - legacy support
-        if d.get("mchain") is not None:
-            return self._infer_method_chain_type(d["mchain"], node)
-
-        # Indexed access - legacy support
-        if d.get("indexed") is not None:
-            return self._infer_indexed_type(d["indexed"])
-
-        # Struct field access (struct_indexed)
-        if d.get("struct_indexed") is not None:
-            return self._infer_struct_indexed_type(d["struct_indexed"])
 
         # Lambda
         if d.get("body") is not None and "name" not in d:
@@ -520,23 +499,6 @@ class AgoSemanticChecker:
             return self._infer_unary_op_type(d)
 
         return "Any"
-
-    def _infer_list_type(self, list_node: Any) -> str:
-        """Infer type of a list literal."""
-        items = []
-        if hasattr(list_node, "__iter__") and not isinstance(list_node, str):
-            items = [i for i in list_node if i is not None and i != ","]
-        if not items:
-            return "list_any"
-
-        elem_types = {self.infer_expr_type(item) for item in items}
-
-        if len(elem_types) == 1:
-            elem = elem_types.pop()
-            if elem in LIST_TYPES:
-                return "list_any"
-            return f"{elem}_list"
-        return "list_any"
 
     def _get_list_items(self, value_node: Any) -> list:
         """Extract list items from a value node containing a list literal."""
@@ -605,10 +567,6 @@ class AgoSemanticChecker:
                         f"but '{var_name}' expects '{expected_elem_type}' elements",
                         ast,
                     )
-
-    def _is_mapstruct_list(self, node: Any) -> bool:
-        """Check if node is a mapstruct in list form ['{', content, '}']."""
-        return self._get_mapstruct_content(node) is not None
 
     def _get_mapstruct_content(self, node: Any) -> Any:
         """Get mapstruct content from node if it's a struct, else return None."""
@@ -697,8 +655,8 @@ class AgoSemanticChecker:
     def _infer_call_type(self, call_node: Any) -> str:
         """Infer return type of a function call."""
         d = to_dict(call_node)
-        # call_stmt has structure: {recv, first, chain}
-        first = d.get("first")
+        # A call is {func, args}; older trees wrap it as {recv, first, chain}
+        first = d if d.get("func") is not None else d.get("first")
         if first:
             first_d = to_dict(first)
             # chain_elem wraps nodotcall_stmt with 'call:' key, so unwrap it
@@ -746,7 +704,7 @@ class AgoSemanticChecker:
         if not isinstance(ops, (list, tuple)):
             ops = [ops] if ops else []
         
-        for op in ops:
+        for op_index, op in enumerate(ops):
             if op is None:
                 continue
             
@@ -800,6 +758,17 @@ class AgoSemanticChecker:
                         if func_name_str in ENDING_TO_TYPE:
                             current_type = ENDING_TO_TYPE[func_name_str]
                             continue
+                    # `recv.f(args)` is `f(recv, args)`: check the call with the
+                    # expression so far as argument 1 (once per call node: an
+                    # expression may be inferred more than once).
+                    if id(call_d) not in self._validated_method_calls:
+                        self._validated_method_calls[id(call_d)] = call_d
+                        target, _cast = self._find_function_by_stem(func_name_str)
+                        if target is not None and (
+                            target.category == "func" or target.type_t == "function"
+                        ):
+                            receiver = {"base": base, "ops": list(ops[:op_index])}
+                            self._validate_call_args(call_d, target, receiver=receiver)
                     # Look up function
                     sym = self.sym_table.get_symbol(func_name_str)
                     if sym and sym.category == "func" and sym.return_type:
@@ -850,312 +819,6 @@ class AgoSemanticChecker:
         if isinstance(first, str) and first.lower() == "none":
             return True
         return False
-
-    def _infer_method_chain_type(self, mchain_node: Any, parent_node: Any) -> str:
-        """
-        Infer type from method chain (e.g., a.b().c(d)).
-        Method chaining semantics: a.b() = b(a), a.b().c(d) = c(b(a), d)
-        """
-        # Handle list format: [base_item, chain_items]
-        if isinstance(mchain_node, (list, tuple)) and len(mchain_node) >= 2:
-            base = mchain_node[0]
-            chain = mchain_node[1] if len(mchain_node) > 1 else None
-        else:
-            d = to_dict(mchain_node)
-            base = d.get("base")
-            chain = d.get("chain")
-
-        if not chain:
-            # No chain, just return base type
-            return self.infer_expr_type(base)
-
-        # Track the current type through the chain
-        current_type = self.infer_expr_type(base)
-
-        # Process each method call in the chain
-        if isinstance(chain, (list, tuple)):
-            for item in chain:
-                if item is None or item == ".":
-                    continue
-
-                # Handle different chain item formats:
-                # 1. ['.', method_node] - list format
-                # 2. {'method': method_node} or {'more': method_node} - dict format
-                method = None
-                if isinstance(item, (list, tuple)):
-                    # List format: ['.', method_node]
-                    for sub in item:
-                        if sub != "." and sub is not None:
-                            if isinstance(sub, dict) or hasattr(sub, "parseinfo"):
-                                method = sub
-                                break
-                else:
-                    item_d = to_dict(item) if not isinstance(item, str) else {}
-                    method = item_d.get("method") or item_d.get("more")
-
-                if method:
-                    method_d = to_dict(method)
-                    
-                    # chain_elem wraps nodotcall_stmt with 'call:' key, so unwrap it
-                    if "call" in method_d and method_d.get("call") is not None:
-                        method_d = to_dict(method_d["call"])
-                    
-                    func_name = method_d.get("func")
-                    field_name = method_d.get("field")
-                    
-                    # Handle field access (e.g., structu.fielda)
-                    if field_name and not func_name:
-                        field_str = str(field_name)
-                        # String literal field - type is Any
-                        if field_str.startswith('"'):
-                            current_type = "Any"
-                        else:
-                            # Infer type from field name suffix
-                            inferred = infer_type_from_name(field_str)
-                            if inferred:
-                                current_type = inferred
-                            else:
-                                current_type = "Any"
-                        continue
-
-                    if func_name:
-                        func_name_str = str(func_name)
-                        sym = self.sym_table.get_symbol(func_name_str)
-
-                        if sym is None:
-                            # Method not found directly
-                            # Check if it's a bare type suffix (e.g., .es(), .a())
-                            if func_name_str in ENDING_TO_TYPE:
-                                # Valid type cast
-                                current_type = ENDING_TO_TYPE[func_name_str]
-                            else:
-                                # Check if it's a stem+suffix that matches a function
-                                suffix, stem = None, None
-                                for ending in ENDINGS_BY_LENGTH:
-                                    if func_name_str.endswith(ending) and len(
-                                        func_name_str
-                                    ) > len(ending):
-                                        suffix = ending
-                                        stem = func_name_str[: -len(ending)]
-                                        break
-
-                                if stem and suffix:
-                                    # Look for a function with matching stem
-                                    found_func = None
-                                    for scope in self.sym_table.scopes.values():
-                                        for name, s in scope.items():
-                                            if s.category == "func":
-                                                func_stem = None
-                                                for e in ENDINGS_BY_LENGTH:
-                                                    if name.endswith(e) and len(
-                                                        name
-                                                    ) > len(e):
-                                                        func_stem = name[: -len(e)]
-                                                        break
-                                                if func_stem == stem:
-                                                    found_func = s
-                                                    break
-                                        if found_func:
-                                            break
-
-                                    if found_func:
-                                        # Valid stem-based function call with cast
-                                        if suffix in ENDING_TO_TYPE:
-                                            current_type = ENDING_TO_TYPE[suffix]
-                                        elif found_func.return_type:
-                                            current_type = found_func.return_type
-                                        else:
-                                            current_type = "Any"
-                                    else:
-                                        # No matching function found - error
-                                        self.report_error(
-                                            f"No function with stem '{stem}' found for '{func_name_str}'. "
-                                            f"Use '.{suffix}()' for type casting.",
-                                            parent_node,
-                                        )
-                                        current_type = "Any"
-                                else:
-                                    # Not a valid suffix pattern - might be stdlib
-                                    inferred = infer_type_from_name(func_name_str)
-                                    if inferred:
-                                        current_type = inferred
-                                    else:
-                                        current_type = "Any"
-                        elif sym.category == "func" or sym.type_t == "function":
-                            # Validate the call - first arg should be compatible with current_type
-                            self._validate_method_chain_call(
-                                method, sym, current_type, parent_node
-                            )
-                            # Update current type to return type
-                            # For method chaining, null/function returns are treated as Any
-                            # since they can't meaningfully continue the chain
-                            if sym.return_type and sym.return_type not in (
-                                "null",
-                                "function",
-                            ):
-                                current_type = sym.return_type
-                            else:
-                                current_type = "Any"
-                        else:
-                            self.report_error(
-                                f"'{func_name_str}' is not callable in method chain",
-                                parent_node,
-                            )
-                            current_type = "Any"
-
-        return current_type
-
-    def _validate_method_chain_call(
-        self, call_node: Any, func_sym: Symbol, receiver_type: str, parent_node: Any
-    ) -> None:
-        """
-        Validate a method chain call.
-        In method chaining, the receiver becomes the first argument.
-        If function has 0 params, we're lenient (legacy functions without receiver).
-        """
-        d = to_dict(call_node)
-        
-        # chain_elem wraps nodotcall_stmt with 'call:' key, so unwrap it
-        if "call" in d and d.get("call") is not None:
-            d = to_dict(d["call"])
-        
-        args = []
-        args_node = d.get("args")
-
-        if args_node:
-            args_d = to_dict(args_node)
-            first = args_d.get("first")
-            if first:
-                args.append(first)
-            rest = args_d.get("rest")
-            if rest:
-                for item in rest:
-                    if isinstance(item, list) and len(item) >= 2:
-                        args.append(item[1])
-                    else:
-                        item_d = to_dict(item)
-                        if "expr" in item_d:
-                            args.append(item_d["expr"])
-
-        # In method chaining, receiver is implicitly the first argument
-        # So actual_count = len(args) + 1 (for receiver)
-        expected_count = func_sym.num_of_params
-        actual_count = len(args) + 1  # +1 for receiver
-
-        # Be lenient if function has 0 params (legacy function not designed for chaining)
-        # Only validate if function expects at least 1 param (for receiver)
-        if expected_count == 0:
-            # No validation - function wasn't designed for method chaining
-            return
-
-        if actual_count != expected_count:
-            self.report_error(
-                f"Method '{func_sym.name}' expects {expected_count} argument(s) "
-                f"(including receiver), but got {actual_count}",
-                parent_node,
-            )
-            return
-
-        # Validate receiver type (first param)
-        if func_sym.param_types:
-            first_param_type = func_sym.param_types[0]
-            if not is_type_compatible(receiver_type, first_param_type):
-                self.report_error(
-                    f"Method '{func_sym.name}' expects first argument of type "
-                    f"'{first_param_type}', but receiver has type '{receiver_type}'",
-                    parent_node,
-                )
-
-        # Validate remaining arguments
-        for i, (arg, expected_type) in enumerate(
-            zip(args, func_sym.param_types[1:]), start=2
-        ):
-            actual_type = self.infer_expr_type(arg)
-            if not is_type_compatible(actual_type, expected_type):
-                self.report_error(
-                    f"Argument {i} of '{func_sym.name}' expects type '{expected_type}', "
-                    f"but got '{actual_type}'",
-                    parent_node,
-                )
-
-    def _infer_indexed_type(self, indexed: Any) -> str:
-        """Infer type of an indexed access."""
-        if hasattr(indexed, "__iter__"):
-            items = list(indexed)
-            if items:
-                base = items[0]
-                if isinstance(base, str):
-                    sym = self.sym_table.get_symbol(base)
-                    if sym:
-                        base_type = sym.type_t
-                        if base_type == "list_any":
-                            return "Any"  # Elements of list_any are Any
-                        if base_type in LIST_TYPES:
-                            return get_element_type(base_type)
-                        if base_type == "string":
-                            return "string"
-                        if base_type == "Any":
-                            return "Any"  # Indexing Any returns Any
-        return "Any"
-
-    def _infer_struct_indexed_type(self, struct_indexed: Any) -> str:
-        """Infer type from struct field access (e.g., structu.fielda)."""
-        d = to_dict(struct_indexed)
-
-        # struct_indexed has: base, chain
-        # chain contains field accesses via dot notation
-        chain = d.get("chain")
-        if chain:
-            # Get the last field in the chain to determine final type
-            last_field = None
-            if isinstance(chain, (list, tuple)):
-                for item in reversed(chain):
-                    if item is not None and item != ".":
-                        item_d = to_dict(item) if not isinstance(item, str) else {}
-                        sub_item = item_d.get("sub_item") if item_d else item
-                        if sub_item:
-                            last_field = sub_item
-                            break
-                        elif isinstance(item, str) and not item.startswith('"'):
-                            last_field = item
-                            break
-
-            if last_field:
-                # If it's a string literal, return string
-                if isinstance(last_field, str) and last_field.startswith('"'):
-                    return "Any"
-                # Infer type from field name suffix
-                field_name = str(last_field)
-                inferred = infer_type_from_name(field_name)
-                if inferred:
-                    return inferred
-
-        return "Any"
-
-    def _validate_mapstruct(self, mapstruct_node: Any, parent_node: Any) -> None:
-        """Validate struct/map key naming conventions match value types."""
-        if mapstruct_node is None:
-            return
-
-        # mapstruct is typically ['{', nl?, mapcontent?, nl?, '}']
-        # We need to find the mapcontent
-        content = None
-        if isinstance(mapstruct_node, (list, tuple)):
-            for item in mapstruct_node:
-                if item is not None and item not in ("{", "}", "\n", "\r\n"):
-                    if hasattr(item, "parseinfo") or isinstance(item, dict):
-                        content = item
-                        break
-                    elif isinstance(item, list):
-                        content = item
-                        break
-        else:
-            content = mapstruct_node
-
-        if content is None:
-            return
-
-        self._validate_mapcontent(content, parent_node)
 
     def _validate_mapcontent(self, content: Any, parent_node: Any) -> None:
         """Recursively validate mapcontent entries."""
@@ -1407,6 +1070,8 @@ class AgoSemanticChecker:
         if op in ("+", "-", "*", "/", "%"):
             if op == "+" and (left_type == "string" or right_type == "string"):
                 return "string"
+            if op == "+" and (left_type in ("Any", "unknown") or right_type in ("Any", "unknown")):
+                return "Any"  # may be string concatenation
 
             if left_type not in NUMERIC_TYPES and left_type not in ("Any", "unknown"):
                 self.report_error(
@@ -2019,7 +1684,7 @@ class AgoSemanticChecker:
                     self.sym_table.decrement_scope()
 
         # Else block
-        else_frag = d.get("else_fragment")
+        else_frag = d.get("else_frag") or d.get("else_fragment")
         if else_frag:
             else_d = to_dict(else_frag)
             self.sym_table.increment_scope()
@@ -2120,10 +1785,6 @@ class AgoSemanticChecker:
                 if recv is not None and func_name in ENDING_TO_TYPE and not args_node:
                     # This is a valid type cast - just validate the receiver
                     self.infer_expr_type(recv)
-                    # Continue to validate the rest of the chain
-                    chain = d.get("chain")
-                    if chain:
-                        self._validate_call_chain(chain, ENDING_TO_TYPE[func_name], call_node)
                     return
                 
                 sym, cast_type = self._find_function_by_stem(func_name)
@@ -2247,96 +1908,6 @@ class AgoSemanticChecker:
                                     f"Use of undeclared identifier '{method_name_str}'", parent_node
                                 )
 
-    def _validate_call_chain(self, chain, current_type: str, parent_node: Any):
-        """Validate the rest of a method call chain after the first call."""
-        if not chain or not isinstance(chain, (list, tuple)):
-            return
-        
-        for item in chain:
-            if item is None or item == ".":
-                continue
-            
-            # Extract method from chain item
-            method = None
-            if isinstance(item, (list, tuple)):
-                for sub in item:
-                    if sub != "." and sub is not None:
-                        if isinstance(sub, dict) or hasattr(sub, "parseinfo"):
-                            method = sub
-                            break
-            else:
-                item_d = to_dict(item) if not isinstance(item, str) else {}
-                method = item_d.get("method") or item_d.get("more") or item
-            
-            if method:
-                method_d = to_dict(method)
-                func_name = method_d.get("func")
-                args_node = method_d.get("args")
-                
-                if func_name:
-                    func_name_str = str(func_name)
-                    
-                    # Check for bare type suffix (type cast)
-                    if func_name_str in ENDING_TO_TYPE and not args_node:
-                        current_type = ENDING_TO_TYPE[func_name_str]
-                        continue
-                    
-                    # Look up the function
-                    sym, cast_type = self._find_function_by_stem(func_name_str)
-                    
-                    if sym is None:
-                        # Check if it's a stem-based function call
-                        suffix, stem = None, None
-                        for ending in ENDINGS_BY_LENGTH:
-                            if func_name_str.endswith(ending) and len(func_name_str) > len(ending):
-                                suffix = ending
-                                stem = func_name_str[:-len(ending)]
-                                break
-                        
-                        if stem and suffix:
-                            # Look for a function with matching stem
-                            found_func = None
-                            for scope in self.sym_table.scopes.values():
-                                for name, s in scope.items():
-                                    if s.category == "func":
-                                        func_stem = None
-                                        for e in ENDINGS_BY_LENGTH:
-                                            if name.endswith(e) and len(name) > len(e):
-                                                func_stem = name[:-len(e)]
-                                                break
-                                        if func_stem == stem:
-                                            found_func = s
-                                            break
-                                if found_func:
-                                    break
-                            
-                            if found_func:
-                                # Valid stem-based function call
-                                if suffix in ENDING_TO_TYPE:
-                                    current_type = ENDING_TO_TYPE[suffix]
-                                elif found_func.return_type:
-                                    current_type = found_func.return_type
-                                else:
-                                    current_type = "Any"
-                                continue
-                        
-                        self.report_error(
-                            f"Use of undeclared identifier '{func_name_str}'", parent_node
-                        )
-                    elif sym.category == "func" or sym.type_t == "function":
-                        # Valid function call
-                        if cast_type:
-                            current_type = cast_type
-                        elif sym.return_type and sym.return_type not in ("null", "function"):
-                            current_type = sym.return_type
-                        else:
-                            current_type = "Any"
-                    else:
-                        self.report_error(
-                            f"'{func_name_str}' is not callable (type '{sym.type_t}')",
-                            parent_node,
-                        )
-
     def _validate_call_args(self, call_node, func_sym: Symbol, receiver=None):
         """Validate function call arguments (count and types)."""
         d = to_dict(call_node)
@@ -2426,137 +1997,3 @@ class AgoSemanticChecker:
         if self.loop_depth <= 0:
             self.report_error("'pergo' (continue) outside of loop", ast)
 
-    # --- Tatsu Semantic Action Stubs ---
-    # These just return the AST unchanged; actual processing is done in principio
-
-    def sub_principio(self, ast):
-        return ast
-
-    def statement(self, ast):
-        return ast
-
-    def declaration_stmt(self, ast):
-        return ast
-
-    def reassignment_stmt(self, ast):
-        return ast
-
-    def method_decl(self, ast):
-        return ast
-
-    def lambda_decl(self, ast):
-        return ast
-
-    def if_stmt(self, ast):
-        return ast
-
-    def while_stmt(self, ast):
-        return ast
-
-    def for_stmt(self, ast):
-        return ast
-
-    def call_stmt(self, ast):
-        return ast
-
-    def nodotcall_stmt(self, ast):
-        return ast
-
-    def return_stmt(self, ast):
-        return ast
-
-    def else_fragment(self, ast):
-        return ast
-
-    def block(self, ast):
-        return ast
-
-    def statement_list(self, ast):
-        return ast
-
-    def expression_list(self, ast):
-        return ast
-
-    def expression(self, ast):
-        return ast
-
-    def pa(self, ast):
-        return ast
-
-    def pb(self, ast):
-        return ast
-
-    def pc(self, ast):
-        return ast
-
-    def pd(self, ast):
-        return ast
-
-    def pe(self, ast):
-        return ast
-
-    def pf(self, ast):
-        return ast
-
-    def pg(self, ast):
-        return ast
-
-    def ph(self, ast):
-        return ast
-
-    def item(self, ast):
-        return ast
-
-    def list(self, ast):
-        return ast
-
-    def mapstruct(self, ast):
-        return ast
-
-    def mapcontent(self, ast):
-        return ast
-
-    def indexing(self, ast):
-        return ast
-
-    def identifier(self, ast):
-        return ast
-
-    def INTLIT(self, ast):
-        return ast
-
-    def FLOATLIT(self, ast):
-        return ast
-
-    def STR_LIT(self, ast):
-        return ast
-
-    def ROMAN_NUMERAL(self, ast):
-        return ast
-
-    def TRUE(self, ast):
-        return ast
-
-    def FALSE(self, ast):
-        return ast
-
-    def NULL(self, ast):
-        return ast
-
-    def IT(self, ast):
-        return ast
-
-    def BREAK(self, ast):
-        return ast
-
-    def CONTINUE(self, ast):
-        return ast
-
-    def PASS(self, ast):
-        return ast
-
-    def nl(self, ast):
-        return ast
-
-    def CR(self, ast):
-        return ast

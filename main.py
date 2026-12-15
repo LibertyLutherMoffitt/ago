@@ -15,12 +15,11 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
+import hashlib
+import shutil
 from pathlib import Path
 
-from tatsu.util import asjson
-
-from src.AgoParser import AgoParser
+from src.AgoParser import AgoParser, FailedParse
 from src.AgoSemanticChecker import AgoSemanticChecker
 from src.AgoCodeGenerator import generate
 
@@ -37,6 +36,7 @@ PRELUDE_FILE = STDLIB_DIR / "prelude.ago"
 # For output, use XDG_CACHE_HOME or ~/.cache/ago
 CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "ago"
 OUTPUT_DIR = CACHE_DIR / "build"
+BIN_CACHE_DIR = CACHE_DIR / "bin"
 
 # Version
 VERSION = "0.1.0"
@@ -121,6 +121,7 @@ def print_help():
 
     print(f"""{get_banner()}
 {C}Usage:{E} ago {G}FILE{E} [{Y}OPTIONS{E}]
+       ago {G}vscode{E} [--editor NAME] [--vsix PATH] [--uninstall]
 
 {C}Arguments:{E}
   {G}FILE{E}                   Ago source file (.ago)
@@ -135,12 +136,14 @@ def print_help():
   {Y}--no-color{E}             Disable colored output
   {Y}-q{E}, {Y}--quiet{E}            Suppress info messages
   {Y}--verbose{E}              Show verbose output
+  {Y}--json{E}                 With --check: print diagnostics as JSON (for editors)
 
 {C}Examples:{E}
   {D}${E} ago hello.ago                      {D}# Run the program{E}
   {D}${E} ago hello.ago {Y}--check{E}              {D}# Check for errors{E}
   {D}${E} ago hello.ago {Y}--emit{E}=rust          {D}# Output Rust code{E}
   {D}${E} ago hello.ago {Y}--emit{E}=bin {Y}-o{E} hello  {D}# Compile to binary{E}
+  {D}${E} ago vscode                         {D}# Install the VS Code extension{E}
 
 {C}Type Endings:{E}
   {G}-a{E}    int        {G}-ae{E}   float      {G}-es{E}    string     {G}-am{E}   bool
@@ -177,6 +180,7 @@ def parse_args():
     parser.add_argument("--no-color", action="store_true")
     parser.add_argument("--quiet", "-q", action="store_true")
     parser.add_argument("--verbose", action="store_true")
+    parser.add_argument("--json", action="store_true")
 
     return parser.parse_args()
 
@@ -193,12 +197,16 @@ def load_prelude() -> str:
     return ""
 
 
+# Number of lines the prelude adds in front of user code (set by read_source)
+PRELUDE_LINES = 0
+
+
 def read_source(file_path: Path) -> str:
     """Read source file with automatic stdlib prelude inclusion."""
-    # Load stdlib prelude
+    global PRELUDE_LINES
     prelude = load_prelude()
+    PRELUDE_LINES = prelude.count("\n")
 
-    # Load user code
     try:
         with open(file_path, "r") as f:
             user_code = f.read() + "\n"
@@ -209,95 +217,185 @@ def read_source(file_path: Path) -> str:
         print_error(f"permission denied: {file_path}")
         sys.exit(1)
 
-    # Combine prelude + user code
     return prelude + user_code
 
 
-def parse_source(source: str, file_path: Path):
+def user_location(line, col):
+    """Map a (line, col) in prelude+user source to the user's file.
+
+    Returns (line, col, in_prelude)."""
+    if line is None:
+        return None, None, False
+    if line <= PRELUDE_LINES:
+        return line, col, True
+    return line - PRELUDE_LINES, col, False
+
+
+def emit_json_diagnostics(file_path: Path, diags: list[dict]) -> None:
+    print(json.dumps({"file": str(file_path), "diagnostics": diags}))
+
+
+def parse_source(source: str, file_path: Path, as_json: bool = False):
     """Parse source and run semantic checks."""
     parser = AgoParser()
     semantics = AgoSemanticChecker()
 
     try:
         ast = parser.parse(source, semantics=semantics)
-    except Exception as e:
-        print_error(f"parse error in {file_path}")
-        print(f"  {e}", file=sys.stderr)
+    except FailedParse as e:
+        line, col, in_prelude = user_location(e.line, e.col)
+        detail = str(e).split("\n", 1)
+        msg = detail[0].split(": ", 1)[-1]
+        if as_json:
+            emit_json_diagnostics(file_path, [
+                {"line": line, "col": col, "severity": "error",
+                 "message": f"parse error: {msg}", "prelude": in_prelude}
+            ])
+            sys.exit(1)
+        where = f"{'prelude' if in_prelude else file_path}:{line}:{col}"
+        print_error(f"parse error at {where}: {msg}")
+        if len(detail) > 1:
+            print(detail[1], file=sys.stderr)
         sys.exit(1)
 
     return ast, semantics
 
 
+def report_semantic_errors(file_path: Path, errors, as_json: bool) -> None:
+    diags = []
+    for err in errors:
+        line, col, in_prelude = user_location(err.line, err.col)
+        diags.append({"line": line, "col": col, "severity": "error",
+                      "message": err.message, "prelude": in_prelude})
+    if as_json:
+        emit_json_diagnostics(file_path, diags)
+        return
+    print_error(f"found {len(errors)} error(s) in {file_path}")
+    for d in diags:
+        where = ""
+        if d["line"] is not None:
+            where = f"{'prelude' if d['prelude'] else file_path}:{d['line']}:{d['col']}: "
+        print(f"  {c('→', Colors.RED)} {where}{d['message']}", file=sys.stderr)
+
+
+def _write_if_changed(path: Path, content: str) -> None:
+    """Write a file only when its content changes (keeps cargo's mtimes stable)."""
+    try:
+        if path.read_text() == content:
+            return
+    except OSError:
+        pass
+    path.write_text(content)
+
+
+def stdlib_fingerprint() -> str:
+    """Hash of the Rust runtime sources, so cached binaries track runtime edits."""
+    h = hashlib.sha256()
+    rust_dir = AGO_HOME / "src" / "rust"
+    for f in sorted((rust_dir / "src").glob("*.rs")) + [rust_dir / "Cargo.toml"]:
+        try:
+            h.update(f.read_bytes())
+        except OSError:
+            pass
+    return h.hexdigest()
+
+
 def setup_build_dir():
     """Set up the build directory with Cargo.toml."""
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    src_dir = OUTPUT_DIR / "src"
-    src_dir.mkdir(parents=True, exist_ok=True)
+    (OUTPUT_DIR / "src").mkdir(parents=True, exist_ok=True)
 
     # Path to the stdlib - either in AGO_HOME (nix) or relative to script
     stdlib_path = AGO_HOME / "src" / "rust"
 
-    # Create Cargo.toml pointing to the stdlib
-    cargo_toml = OUTPUT_DIR / "Cargo.toml"
-    cargo_toml.write_text(f'''[package]
+    _write_if_changed(OUTPUT_DIR / "Cargo.toml", CARGO_TOML.format(stdlib=stdlib_path))
+
+
+# Cargo manifest for generated programs.  The release profile is tuned for
+# the build/run loop (fast incremental builds of small programs).
+CARGO_TOML = """[package]
 name = "ago_program"
 version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-ago_stdlib = {{ path = "{stdlib_path}" }}
-''')
+ago_stdlib = {{ path = "{stdlib}" }}
+"""
 
 
 def compile_rust(
     rust_code: str, output_path: Path, quiet: bool = False, verbose: bool = False
 ) -> Path:
-    """Compile Rust code to binary."""
-    # Set up build directory
-    setup_build_dir()
+    """Compile Rust code to a binary at output_path.
 
-    # Write to output/src/main.rs
-    src_dir = OUTPUT_DIR / "src"
-    main_rs = src_dir / "main.rs"
-    main_rs.write_text(rust_code)
+    Binaries are cached by a hash of the generated Rust and the runtime
+    sources, so re-running an unchanged program skips cargo entirely.
+    """
+    key = hashlib.sha256(
+        (rust_code + "\0" + stdlib_fingerprint() + "\0" + VERSION).encode()
+    ).hexdigest()[:32]
+    cached = BIN_CACHE_DIR / key
 
-    if verbose:
-        print_info(f"generated Rust: {main_rs}")
+    if not cached.exists():
+        setup_build_dir()
+        main_rs = OUTPUT_DIR / "src" / "main.rs"
+        _write_if_changed(main_rs, rust_code)
 
-    # Compile with cargo
-    if not quiet:
-        print_info("compiling...")
+        if verbose:
+            print_info(f"generated Rust: {main_rs}")
+        if not quiet:
+            print_info("compiling...")
 
-    result = subprocess.run(
-        ["cargo", "build", "--release"],
-        cwd=OUTPUT_DIR,
-        capture_output=True,
-        text=True,
-    )
+        result = subprocess.run(
+            ["cargo", "build", "--release", "--quiet"],
+            cwd=OUTPUT_DIR,
+            capture_output=True,
+            text=True,
+        )
 
-    if result.returncode != 0:
-        print_error("compilation failed")
-        # Filter out common warnings for cleaner output
-        stderr = result.stderr
-        if not verbose:
-            lines = stderr.split("\n")
-            error_lines = [
-                line for line in lines if "error" in line.lower() or "->" in line
-            ]
-            if error_lines:
-                stderr = "\n".join(error_lines[:20])  # Limit output
-        print(stderr, file=sys.stderr)
-        sys.exit(1)
+        if result.returncode != 0:
+            # The checker accepted the program, so this is an Ago bug.
+            print_error(
+                "compilation failed: the generated Rust did not build. This is a "
+                "bug in the Ago compiler, not in your program; please report it "
+                "with this .ago file (rerun with --verbose for the full rustc output)."
+            )
+            # Filter out common warnings for cleaner output
+            stderr = result.stderr
+            if not verbose:
+                lines = stderr.split("\n")
+                error_lines = [
+                    line for line in lines if "error" in line.lower() or "->" in line
+                ]
+                if error_lines:
+                    stderr = "\n".join(error_lines[:20])  # Limit output
+            print(stderr, file=sys.stderr)
+            sys.exit(1)
 
-    # Copy/link to output path
-    exe_path = OUTPUT_DIR / "target" / "release" / "ago_program"
+        BIN_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = cached.with_suffix(f".{os.getpid()}.tmp")
+        shutil.copy2(OUTPUT_DIR / "target" / "release" / "ago_program", tmp)
+        os.replace(tmp, cached)  # atomic: concurrent runs never see half a file
+        _prune_cache()
+    elif verbose:
+        print_info(f"using cached binary {cached}")
 
-    if output_path != exe_path:
-        import shutil
-
-        shutil.copy2(exe_path, output_path)
-
+    if output_path is None:
+        return cached
+    shutil.copy2(cached, output_path)
     return output_path
+
+
+def _prune_cache(keep: int = 64) -> None:
+    """Keep the binary cache bounded (least recently built first out)."""
+    try:
+        entries = sorted(BIN_CACHE_DIR.iterdir(), key=lambda p: p.stat().st_mtime)
+    except OSError:
+        return
+    for old in entries[:-keep]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
 
 
 def run_binary(exe_path: Path) -> int:
@@ -307,6 +405,12 @@ def run_binary(exe_path: Path) -> int:
 
 
 def main():
+    # Subcommands (a source file is never named like these)
+    if len(sys.argv) > 1 and sys.argv[1] == "vscode":
+        from src.AgoVSCode import main as vscode_main
+
+        sys.exit(vscode_main(sys.argv[2:], AGO_HOME, CACHE_DIR))
+
     args = parse_args()
 
     # Handle --no-color
@@ -328,23 +432,24 @@ def main():
     source = read_source(file_path)
 
     # Parse and semantic check
-    ast, semantics = parse_source(source, file_path)
+    ast, semantics = parse_source(source, file_path, args.json)
 
     # Handle --ast
     if args.ast:
-        print(json.dumps(asjson(ast), indent=2))
+        print(json.dumps(ast, indent=2))
         sys.exit(0)
 
     # Report semantic errors
     if semantics.errors:
-        print_error(f"found {len(semantics.errors)} error(s) in {file_path}")
-        for error in semantics.errors:
-            print(f"  {c('→', Colors.RED)} {error}", file=sys.stderr)
+        report_semantic_errors(file_path, semantics.errors, args.json)
         sys.exit(1)
 
     # Handle --check
     if args.check:
-        print_success(f"no errors in {file_path}")
+        if args.json:
+            emit_json_diagnostics(file_path, [])
+        else:
+            print_success(f"no errors in {file_path}")
         sys.exit(0)
 
     # Generate Rust code
@@ -363,19 +468,12 @@ def main():
         sys.exit(0)
 
     # Default: compile and run
-    with tempfile.TemporaryDirectory():
-        exe_path = compile_rust(
-            rust_code,
-            OUTPUT_DIR / "target" / "release" / "ago_program",
-            args.quiet,
-            args.verbose,
-        )
+    exe_path = compile_rust(rust_code, None, args.quiet, args.verbose)
 
-        if not args.quiet:
-            print(c("─" * 40, Colors.DIM), file=sys.stderr)
+    if not args.quiet:
+        print(c("─" * 40, Colors.DIM), file=sys.stderr)
 
-        exit_code = run_binary(exe_path)
-        sys.exit(exit_code)
+    sys.exit(run_binary(exe_path))
 
 
 if __name__ == "__main__":

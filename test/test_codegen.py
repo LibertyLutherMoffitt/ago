@@ -17,6 +17,22 @@ SCRIPT_DIR = Path(__file__).parent.parent.resolve()
 STDLIB_DIR = SCRIPT_DIR / "src" / "rust"
 PRELUDE_FILE = SCRIPT_DIR / "stdlib" / "prelude.ago"
 
+# One cargo target dir per xdist worker: the stdlib is compiled once per
+# worker instead of once per test (each test still gets its own main.rs).
+CARGO_TARGET = (
+    Path(tempfile.gettempdir())
+    / f"ago_test_target_{os.environ.get('PYTEST_XDIST_WORKER', 'main')}"
+)
+CARGO_ENV = {**os.environ, "CARGO_TARGET_DIR": str(CARGO_TARGET)}
+
+
+def rust_of(ago_source: str) -> str:
+    """Generated Rust for a program (no prelude)."""
+    semantics = AgoSemanticChecker()
+    ast = AgoParser().parse(ago_source + "\n", semantics=semantics)
+    assert not semantics.errors, semantics.errors
+    return generate(ast)
+
 
 def compile_and_run(ago_source: str, include_prelude: bool = False) -> str:
     """Compile Ago source to Rust and run it, returning stdout.
@@ -66,12 +82,13 @@ ago_stdlib = {{ path = "{STDLIB_DIR}" }}
             cwd=output_dir,
             capture_output=True,
             text=True,
+            env=CARGO_ENV,
         )
         if result.returncode != 0:
             raise RuntimeError(f"Compilation failed:\n{result.stderr}")
 
         # Run
-        exe_path = output_dir / "target" / "release" / "ago_program"
+        exe_path = CARGO_TARGET / "release" / "ago_program"
         result = subprocess.run([str(exe_path)], capture_output=True, text=True)
 
         return result.stdout
@@ -1482,3 +1499,328 @@ si xa == inanis { dici("not found") } aluid { dici("found") }
         """invena works with string lists."""
         output = compile_and_run('["a", "b", "c"].invena("b").es().dici()', include_prelude=True)
         assert output.strip() == "1"
+
+
+class TestValueSemanticsWithMoves:
+    """Mutated parameters are passed by value and `x = f(x)` moves x;
+    callers must still never observe a callee's mutation."""
+
+    def test_callee_mutation_not_visible(self):
+        src = """
+des mutuum(luum) {
+    luum[0] = 99
+    redeo luum
+}
+aaem := [1, 2, 3]
+baem := mutuum(aaem)
+xa := aaem[0]
+ya := baem[0]
+dici(xes)
+dici(yes)
+aaem = mutuum(aaem)
+xa = aaem[0]
+dici(xes)
+"""
+        assert compile_and_run(src).split() == ["1", "99", "99"]
+
+    def test_move_only_when_single_use(self):
+        src = """
+des joinuum(auum, buum) {
+    auum.inseri(0, buum[0])
+    redeo auum
+}
+luum := [1, 2]
+luum = joinuum(luum, luum)
+na := luum[0]
+ma := luum[1]
+dici(nes)
+dici(mes)
+"""
+        assert compile_and_run(src).split() == ["1", "1"]
+
+
+class TestConversionAtTypedNames:
+    """Values entering a name with a type ending are converted to that type."""
+
+    def test_by_reference_parameter(self):
+        out = compile_and_run("""
+des dupla(na) {
+    redeo na * 2
+}
+bium := 2.7
+dici(duples(bium))
+""")
+        assert out.strip() == "4"
+
+    def test_mutated_parameter(self):
+        out = compile_and_run("""
+des incra(na) {
+    na = na + 1
+    redeo na
+}
+bium := 2.7
+dici(incres(bium))
+""")
+        assert out.strip() == "3"
+
+    def test_return_value(self):
+        out = compile_and_run("""
+des mediaae(xium) {
+    redeo xium
+}
+dici(species(mediaae(7)))
+""")
+        assert out.strip() == "Float"
+
+    def test_declaration_and_reassignment(self):
+        out = compile_and_run("""
+bium := 2.7
+ka := bium
+dici(kes)
+ka = bium
+dici(kes)
+ka = ka + bium
+dici(kes)
+""")
+        assert out.split() == ["2", "2", "4"]
+
+    def test_loop_variable(self):
+        out = compile_and_run("""
+pro ja in [1.9, "3"] {
+    dici(jes)
+}
+""")
+        assert out.split() == ["1", "3"]
+
+    def test_lambda_parameter(self):
+        out = compile_and_run("""
+fo := des (xa) { redeo xa + 1 }
+dici(fo(4.5).es())
+""")
+        assert out.strip() == "5"
+
+    def test_inanis_is_not_converted(self):
+        out = compile_and_run("""
+na := [1, 2].invena(9)
+dici((na == inanis).es())
+""", include_prelude=True)
+        assert out.strip() == "true"
+
+    def test_impossible_conversion_is_a_runtime_error(self):
+        out = compile_and_run("""
+dici("a")
+wium := "s"
+wa := wium
+dici("b")
+""")
+        assert out.strip() == "a"
+
+
+class TestNativeTypedLocals:
+    """`-a` locals assigned only integer arithmetic are stored as i128."""
+
+    def test_arithmetic_and_loops(self):
+        src = """
+suma := 0
+pro ia in 0.<10 {
+    suma = suma + ia * ia % 7 - 1
+}
+qa := suma / 3
+ra := -suma % 4
+dici(sumes)
+dici(qes)
+dici(res)
+"""
+        assert "__n_suma" in rust_of(src)
+        # same values as with AGO_NO_NATIVE=1 (truncating / and %)
+        assert compile_and_run(src).split() == ["9", "3", "-1"]
+
+    def test_index_and_casts(self):
+        src = """
+luum := [10, 20, 30]
+ka := 1
+xium := luum[ka]
+dici(xes)
+dici(kes + "!")
+kae := 2.5
+"""
+        assert "__n_ka" in rust_of(src)
+        assert compile_and_run(src).split() == ["20", "1!"]
+
+    def test_falls_back_when_value_may_not_be_int(self):
+        src = """
+des fium() {
+    redeo inanis
+}
+na := fium()
+dici((na == inanis).es())
+bium := 2.9
+ma := 1
+ma = bium
+dici(mes)
+"""
+        rust = rust_of(src)
+        assert "__n_na" not in rust and "__n_ma" not in rust
+        assert compile_and_run(src).split() == ["true", "2"]
+
+    def test_falls_back_when_captured_by_lambda(self):
+        src = """
+ka := 5
+fo := des (xa) { redeo xa + ka }
+dici(fo(1).es())
+"""
+        assert "__n_ka" not in rust_of(src)
+        assert compile_and_run(src).strip() == "6"
+
+    def test_native_floats(self):
+        src = """
+xae := 1
+yae := xae / 4 + 2.5 * 3
+zae := 7.5 % 2
+nae := 0.0 / 0.0
+dici(xes)
+dici(yes)
+dici(zes)
+dici((nae == nae).es())
+dici((1 == 1.0).es())
+"""
+        rust = rust_of(src)
+        assert "__nf_yae" in rust and "__nf_xae" in rust
+        assert compile_and_run(src).split() == ["1", "7.75", "1.5", "false", "false"]
+
+    def test_native_bools_and_short_circuit(self):
+        src = """
+ka := 0
+okam := ka < 3 et verum
+dici(okes)
+si ka > 0 et 10 / ka > 1 {
+    dici("unreachable")
+}
+si non okam vel ka == 0 {
+    dici("yes")
+}
+"""
+        assert "__nb_okam" in rust_of(src)
+        assert compile_and_run(src).split() == ["true", "yes"]
+
+
+class TestValidProgramsCompile:
+    """Valid programs whose generated Rust once failed to build."""
+
+    def test_literals_take_ownership(self):
+        # list/struct literals of locals and by-reference params, `.5`/`-.1`
+        src = """
+des parerum(xes, yes) {
+    su := {aes: xes, bes: yes}
+    redeo [xes, yes]
+}
+dici(parerum("p", "q")[1])
+na := 1
+luum := [na, na]
+dici(luum.es())
+dici((-.1 + .5).es())
+"""
+        assert compile_and_run(src).split() == ["q", "1", "1", "0.4"]
+
+    def test_lambda_id_alias_and_captured_param(self):
+        # `ida` names a single parameter; a captured by-reference parameter
+        # is an owned clone inside the closure
+        src = """
+fo := des (xa) { redeo ida + 1 }
+dici(fo(4).es())
+des facio(na) {
+    go := des (xa) { redeo xa + na }
+    redeo go
+}
+ho := facio(3)
+dici(ho(4).es())
+des listuum(na) {
+    fo := des (xa) { redeo xa }
+    redeo [na, fo(na)]
+}
+dici(listuum(7)[1].es())
+"""
+        assert compile_and_run(src).split() == ["5", "7", "7"]
+
+    def test_assigning_loop_vars_params_and_captures(self):
+        src = """
+na := 5
+fo := des (xa) {
+    na = na + xa
+    xa = xa * 2
+    redeo na + xa
+}
+dici(fo(1).es())
+dici(na.es())
+pro ia in 0..1 {
+    ia = ia + 10
+    dici(ia.es())
+}
+pro ses in ["a"] {
+    ses = ses + "!"
+    dici(ses)
+}
+"""
+        assert compile_and_run(src).split() == ["8", "5", "10", "11", "a!"]
+
+    def test_index_that_reads_the_list(self):
+        src = """
+xaem := [1, 0, 5]
+xaem[xaem[1]] = 9
+dici(xaem[0].es())
+guum := [[0, 1], [2, 3]]
+guum[guum[0][1]][guum[0][0]] = 7
+dici(guum[1][0].es())
+"""
+        assert compile_and_run(src).split() == ["9", "7"]
+
+    def test_lambdas_flow_into_functions(self):
+        # a -o function returns a lambda (decided by its name, not its body);
+        # lambda values passed to -o parameters are Rc clones
+        src = """
+des applya(fo, xa) {
+    redeo fo(xa)
+}
+des duplo() {
+    go := des (xa) { redeo xa * 2 }
+    redeo go
+}
+ho := duplo()
+dici(applya(ho, 5).es())
+dici(applya(duplo(), 6).es())
+dici(applya(des (xa) { redeo xa + 1 }, 1).es())
+des listuum(na) {
+    fo := des (xa) { redeo xa }
+    redeo [na, fo(na)]
+}
+dici(listuum(3)[0].es())
+"""
+        assert compile_and_run(src).split() == ["10", "12", "2", "3"]
+
+    def test_mutating_the_iterated_list_and_captured_lists(self):
+        src = """
+xaem := [1, 2]
+pro ia in xaem {
+    xaem.inseri(0, ia)
+}
+dici(xaem[0].es())
+fo := des {
+    xaem.removium(0)
+    redeo xaem[0]
+}
+dici(fo(0).es())
+dici(xaem[0].es())
+"""
+        assert compile_and_run(src).split() == ["2", "1", "2"]
+
+    def test_deeply_nested_expression_generates_quickly(self):
+        # shared AST subtrees once made the mutation/capture scans 2^depth,
+        # and the parser hit Python's recursion limit past ~35 levels
+        import time
+        expr = "1"
+        for _ in range(60):
+            expr = f"(({expr}) + 1)"
+        src = f"fo := des {{\n    xa := {expr}\n    redeo xa\n}}\ndici(fo(0).es())\n"
+        start = time.perf_counter()
+        rust_of(src)
+        assert time.perf_counter() - start < 5

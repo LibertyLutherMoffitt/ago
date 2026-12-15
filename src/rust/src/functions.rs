@@ -1,10 +1,58 @@
 use crate::types::{AgoInt, AgoType};
+use std::cell::RefCell;
+use std::io::{BufWriter, IsTerminal, Stdout, Write};
+
+thread_local! {
+    /// Block-buffered stdout when it is not a terminal (pipes, files):
+    /// Rust's stdout is line-buffered, i.e. one write syscall per `dici`.
+    /// Interactive output stays line-buffered.
+    static OUT: RefCell<Option<BufWriter<Stdout>>> = RefCell::new(
+        if std::io::stdout().is_terminal() {
+            None
+        } else {
+            Some(BufWriter::with_capacity(1 << 16, std::io::stdout()))
+        }
+    );
+}
+
+/// Flushes buffered output. Called before reading stdin, before exiting,
+/// and when `OutputGuard` (held by every generated `main`) is dropped.
+pub fn flush_stdout() {
+    let _ = OUT.try_with(|out| {
+        if let Ok(mut out) = out.try_borrow_mut() {
+            if let Some(w) = out.as_mut() {
+                let _ = w.flush();
+            }
+        }
+    });
+}
+
+/// Flushes stdout when `main` returns or unwinds from a panic.
+pub struct OutputGuard;
+
+impl Drop for OutputGuard {
+    fn drop(&mut self) {
+        flush_stdout();
+    }
+}
 
 /// Prints a string to stdout. Returns Null.
 /// Name ends in -i (returns null/inanis)
 pub fn dici(val: &AgoType) -> AgoType {
     match val {
-        AgoType::String(s) => println!("{}", s),
+        AgoType::String(s) => {
+            let buffered = OUT.with(|out| match out.borrow_mut().as_mut() {
+                Some(w) => {
+                    let _ = w.write_all(s.as_bytes());
+                    let _ = w.write_all(b"\n");
+                    true
+                }
+                None => false,
+            });
+            if !buffered {
+                println!("{}", s);
+            }
+        }
         _ => panic!("dici expects a String, got {:?}", val),
     }
     AgoType::Null
@@ -26,6 +74,7 @@ pub fn scribi(filename: &AgoType, content: &AgoType) -> AgoType {
 // reads in a line from stdin, "input()" style
 // name ends in -es (returns string)
 pub fn audies() -> AgoType {
+    flush_stdout();
     let mut input = String::new();
     match std::io::stdin().read_line(&mut input) {
         Ok(_) => {
@@ -47,7 +96,7 @@ pub fn apertu(val: &AgoType) -> AgoType {
                 map.insert("filenames".to_string(), AgoType::String(path.clone()));
                 map.insert("contentes".to_string(), AgoType::String(content));
                 map.insert("filesizea".to_string(), AgoType::Int(filesize));
-                AgoType::Struct(map)
+                AgoType::Struct(Box::new(map))
             }
             Err(e) => panic!("Failed to open file '{}': {}", path, e),
         },
@@ -79,6 +128,7 @@ pub fn species(val: &AgoType) -> AgoType {
 /// Name ends in -i (returns null/inanis - never returns)
 pub fn exei(code: &AgoType) -> AgoType {
     if let AgoType::Int(exit_code) = code {
+        flush_stdout();
         std::process::exit(*exit_code as i32);
     } else {
         panic!("exei function expects an Int exit code, but got {:?}", code);

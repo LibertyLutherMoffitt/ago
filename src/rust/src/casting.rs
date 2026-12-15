@@ -109,8 +109,12 @@ impl AgoType {
 
             // --- Struct to String ---
             (AgoType::Struct(val), TargetType::String) => {
+                // Sorted by key: HashMap order is randomised per run, and
+                // printing a struct must not change from run to run.
+                let mut entries: Vec<(&String, &AgoType)> = val.iter().collect();
+                entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
                 let mut parts = Vec::new();
-                for (key, value) in val.iter() {
+                for (key, value) in entries {
                     if let AgoType::String(s) = value.as_type(TargetType::String) {
                         parts.push(format!("{}: {}", key, s));
                     } else {
@@ -147,7 +151,7 @@ impl AgoType {
             // --- List to Range ---
             (AgoType::IntList(val), TargetType::Range) => {
                 let len = val.len() as i128;
-                AgoType::Range(AgoRange {
+                AgoType::range(AgoRange {
                     start: 0,
                     end: len - 1,
                     inclusive: true,
@@ -155,7 +159,7 @@ impl AgoType {
             }
             (AgoType::FloatList(val), TargetType::Range) => {
                 let len = val.len() as i128;
-                AgoType::Range(AgoRange {
+                AgoType::range(AgoRange {
                     start: 0,
                     end: len - 1,
                     inclusive: true,
@@ -163,7 +167,7 @@ impl AgoType {
             }
             (AgoType::BoolList(val), TargetType::Range) => {
                 let len = val.len() as i128;
-                AgoType::Range(AgoRange {
+                AgoType::range(AgoRange {
                     start: 0,
                     end: len - 1,
                     inclusive: true,
@@ -171,7 +175,7 @@ impl AgoType {
             }
             (AgoType::StringList(val), TargetType::Range) => {
                 let len = val.len() as i128;
-                AgoType::Range(AgoRange {
+                AgoType::range(AgoRange {
                     start: 0,
                     end: len - 1,
                     inclusive: true,
@@ -179,7 +183,7 @@ impl AgoType {
             }
             (AgoType::ListAny(val), TargetType::Range) => {
                 let len = val.len() as i128;
-                AgoType::Range(AgoRange {
+                AgoType::range(AgoRange {
                     start: 0,
                     end: len - 1,
                     inclusive: true,
@@ -445,7 +449,7 @@ impl AgoType {
                         .into_iter()
                         .map(|(k, v)| (k, AgoType::IntList(v)))
                         .collect();
-                    return AgoType::Struct(struct_map);
+                    return AgoType::Struct(Box::new(struct_map));
                 }
                 
                 // Check if all elements are 2-element lists
@@ -474,7 +478,7 @@ impl AgoType {
                             struct_map.insert(key, inner[1].clone());
                         }
                     }
-                    return AgoType::Struct(struct_map);
+                    return AgoType::Struct(Box::new(struct_map));
                 }
                 
                 // Case 3: Default - keys are index strings
@@ -483,17 +487,94 @@ impl AgoType {
                     .enumerate()
                     .map(|(idx, item)| (idx.to_string(), item.clone()))
                     .collect();
-                AgoType::Struct(struct_map)
+                AgoType::Struct(Box::new(struct_map))
             }
 
             // --- Struct to StringList (keys) ---
             (AgoType::Struct(val), TargetType::StringList) => {
-                let keys: Vec<String> = val.keys().cloned().collect();
+                let mut keys: Vec<String> = val.keys().cloned().collect();
+                keys.sort_unstable();
                 AgoType::StringList(keys)
             }
 
             // Default error for unsupported conversions
             _ => panic!("Unsupported cast from {:?} to {:?}", self, target),
         }
+    }
+}
+
+// --- Conversion at typed names ---------------------------------------------
+//
+// A value entering a name with a type ending (parameter, declaration,
+// assignment, loop variable, return value of a typed function) is converted
+// to that ending's type, exactly like a cast by ending (`xes`).  Values that
+// already fit are passed through untouched, so the common case is a single
+// discriminant check.
+//
+// Lists keep their representation (any list fits any list ending; element
+// types are checked separately by `validate_list`), and `inanis` is kept
+// as-is for every name: it is Ago's "no value" (e.g. `invena` returning
+// inanis when nothing is found), not something to convert to 0 or "".
+
+use std::borrow::Cow;
+
+/// Does `v` already satisfy a name ending whose type is `t`?
+#[inline]
+pub fn fits(v: &AgoType, t: TargetType) -> bool {
+    match (v, t) {
+        (_, TargetType::Any) | (AgoType::Null, _) => true,
+        (AgoType::Int(_), TargetType::Int)
+        | (AgoType::Float(_), TargetType::Float)
+        | (AgoType::Bool(_), TargetType::Bool)
+        | (AgoType::String(_), TargetType::String) => true,
+        (
+            AgoType::IntList(_)
+            | AgoType::FloatList(_)
+            | AgoType::BoolList(_)
+            | AgoType::StringList(_)
+            | AgoType::ListAny(_),
+            TargetType::IntList
+            | TargetType::FloatList
+            | TargetType::BoolList
+            | TargetType::StringList
+            | TargetType::ListAny,
+        ) => true,
+        (AgoType::Struct(_), TargetType::Struct) => true,
+        (AgoType::Range(_), TargetType::Range) => true,
+        _ => false,
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn conform_slow(v: &AgoType, t: TargetType) -> AgoType {
+    v.as_type(t)
+}
+
+/// Convert an owned value to the type of the name it is stored in.
+#[inline]
+pub fn conform(v: AgoType, t: TargetType) -> AgoType {
+    if fits(&v, t) {
+        v
+    } else {
+        conform_slow(&v, t)
+    }
+}
+
+/// Borrowing variant for by-reference parameters: no copy when it fits.
+#[inline]
+pub fn conform_ref(v: &AgoType, t: TargetType) -> Cow<'_, AgoType> {
+    if fits(v, t) {
+        Cow::Borrowed(v)
+    } else {
+        Cow::Owned(conform_slow(v, t))
+    }
+}
+
+/// In-place variant (after `x += y`, which may change x's type).
+#[inline]
+pub fn conform_mut(v: &mut AgoType, t: TargetType) {
+    if !fits(v, t) {
+        *v = conform_slow(v, t);
     }
 }

@@ -1,14 +1,25 @@
 {
   "name": "ago-lang",
   "displayName": "Ago Language Support",
-  "description": "Syntax highlighting for the Ago programming language.",
-  "version": "0.1.0",
+  "description": "Ago (.ago) support: highlighting, live diagnostics, run/check commands, snippets, type-ending hovers and outline.",
+  "version": "0.2.0",
   "publisher": "ago-dev",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/libertyluthermoffitt/ago"
+  },
   "engines": {
     "vscode": "^1.85.0"
   },
   "categories": [
-    "Programming Languages"
+    "Programming Languages",
+    "Linters",
+    "Snippets"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:ago"
   ],
   "contributes": {
     "languages": [
@@ -30,6 +41,63 @@
         "scopeName": "source.ago",
         "path": "./syntaxes/ago.tmLanguage.json"
       }
-    ]
+    ],
+    "snippets": [
+      {
+        "language": "ago",
+        "path": "./snippets/ago.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "ago.run",
+        "title": "Ago: Run File",
+        "icon": "$(play)"
+      },
+      {
+        "command": "ago.check",
+        "title": "Ago: Check File"
+      },
+      {
+        "command": "ago.showRust",
+        "title": "Ago: Show Generated Rust"
+      }
+    ],
+    "menus": {
+      "editor/title/run": [
+        {
+          "command": "ago.run",
+          "when": "editorLangId == ago"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "ago.run",
+        "key": "ctrl+f5",
+        "mac": "cmd+f5",
+        "when": "editorLangId == ago"
+      }
+    ],
+    "configuration": {
+      "title": "Ago",
+      "properties": {
+        "ago.command": {
+          "type": "string",
+          "default": "ago",
+          "description": "Command used to invoke the Ago compiler (e.g. `ago` or `python3 /path/to/ago/main.py`). `ago vscode` fills this in."
+        },
+        "ago.diagnostics": {
+          "type": "string",
+          "enum": [
+            "onType",
+            "onSave",
+            "off"
+          ],
+          "default": "onType",
+          "description": "When to run `ago --check` and show errors in the editor."
+        }
+      }
+    }
   }
 }

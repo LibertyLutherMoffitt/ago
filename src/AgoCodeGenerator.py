@@ -5,7 +5,11 @@ This module walks the AST produced by the parser and generates
 equivalent Rust code using the ago_stdlib runtime library.
 """
 
+import os
+import re
 from typing import Any, Optional
+
+from src.AgoFastPath import fast_cond, fast_value, may_panic, native_bool, native_num
 
 
 def to_dict(node: Any) -> dict:
@@ -84,6 +88,39 @@ MUTATING_STDLIB_FUNCTIONS = {
 }
 
 
+_STR_KEY = re.compile(r'^AgoType::String\(("(?:[^"\\]|\\.)*")\.to_string\(\)\)$')
+_INT_IDX = r"&AgoType::Int\((__n_[A-Za-z_0-9]+|-?[0-9]+)\)"
+_GET_INT_IDX = re.compile(r"\bget\(&([A-Za-z_][A-Za-z_0-9]*), " + _INT_IDX + r"\)")
+_PUT_INT_IDX = re.compile(r"\bput\(&mut ([A-Za-z_][A-Za-z_0-9]*), " + _INT_IDX + ", ")
+_GET_STR_KEY = re.compile(
+    r'\bget\(&([A-Za-z_][A-Za-z_0-9]*), &AgoType::String\(("(?:[^"\\]|\\.)*")\.to_string\(\)\)\)'
+)
+
+
+def _closes_at_end(expr: str, open_idx: int) -> bool:
+    """True if the '(' at open_idx is closed by the last character of expr.
+
+    Skips over Rust string/char literals so parentheses inside them don't count.
+    """
+    depth = 0
+    i = open_idx
+    n = len(expr)
+    while i < n:
+        ch = expr[i]
+        if ch == '"':
+            i += 1
+            while i < n and expr[i] != '"':
+                i += 2 if expr[i] == "\\" else 1
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i == n - 1
+        i += 1
+    return False
+
+
 def get_suffix_and_stem(name: str) -> tuple[Optional[str], Optional[str]]:
     """Get the type suffix and stem from a variable name."""
     for ending in ENDINGS_BY_LENGTH:
@@ -112,6 +149,114 @@ ENDING_TO_RUST_TARGET = {
 }
 
 
+
+def _split_top_args(text: str):
+    """Split a call's argument text on top-level commas (quotes respected)."""
+    parts, depth, start, i, n = [], 0, 0, 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif c == "," and depth == 0:
+            parts.append(text[start:i].strip())
+            start = i + 1
+        i += 1
+    if depth != 0:
+        return None
+    parts.append(text[start:].strip())
+    return parts
+
+
+_LITERAL_CTOR = {
+    "Int": "AgoType::Int(",
+    "Float": "AgoType::Float(",
+    "Bool": "AgoType::Bool(",
+    "String": "AgoType::String(",
+}
+
+
+# Native typed locals: TargetType -> (Rust name prefix, Rust type)
+_NATIVE_KINDS = {"Int": ("__n_", "i128"), "Float": ("__nf_", "f64"), "Bool": ("__nb_", "bool")}
+
+# AGO_NO_NATIVE=1 turns native typed locals off (for A/B comparisons).
+_NATIVE_ENABLED = os.environ.get("AGO_NO_NATIVE", "") in ("", "0")
+
+_LIST_TARGETS = {"IntList", "FloatList", "BoolList", "StringList", "ListAny"}
+
+
+def _rust_float(text) -> str:
+    """A valid Rust f64 literal for an Ago float literal (`.5`, `-.1`, `1e400`)."""
+    v = float(str(text))
+    if v != v:
+        return "f64::NAN"
+    if v in (float("inf"), float("-inf")):
+        return "f64::INFINITY" if v > 0 else "f64::NEG_INFINITY"
+    r = repr(v)
+    return r if any(c in r for c in ".e") else r + ".0"
+
+
+def conform_target(name: str) -> Optional[str]:
+    """TargetType a value stored in `name` is converted to, or None.
+
+    Function (-o), range (-e), null (-i) and any (-ium) names are not converted.
+    """
+    suffix, _ = get_suffix_and_stem(name)
+    target = ENDING_TO_RUST_TARGET.get(suffix) if suffix else None
+    return None if target in (None, "Any") else target
+
+
+def conform_expr(expr: str, target: Optional[str]) -> str:
+    """Wrap an owned expression in `conform(.., T)` unless it visibly has type T."""
+    if target is None:
+        return expr
+    ctor = _LITERAL_CTOR.get(target)
+    if ctor and expr.startswith(ctor) and _closes_at_end(expr, len(ctor) - 1):
+        return expr
+    cast = f".as_type(TargetType::{target})"
+    if expr.endswith(cast):
+        return expr
+    # List literals (validated or not) fit every list ending.
+    if target in _LIST_TARGETS and (
+        expr.startswith("AgoType::ListAny(vec![")
+        or expr.startswith("validate_list(AgoType::ListAny(vec![")
+    ):
+        return expr
+    # Every way into a typed name converts, so a typed variable of the same
+    # type already fits (invariant: `xa` always holds an Int or inanis).
+    m = _PLAIN_VAR.fullmatch(expr)
+    if m and conform_target(m.group(1)) == target:
+        return expr
+    return f"conform({expr}, TargetType::{target})"
+
+
+_PLAIN_VAR = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\.clone\(\))?")
+
+
+def typed_value(expr: str, name: str) -> str:
+    """Fast-path `expr` and convert it to the type of `name`'s ending."""
+    target = conform_target(name)
+    if target is None:
+        return fast_value(expr)
+    return fast_value(expr, lambda e: conform_expr(e, target))
+
+
+def _range_literal(expr: str):
+    """If expr is exactly `slice(&a, &b)` / `sliceto(&a, &b)`, return (a, b, inclusive)."""
+    for name, inclusive in (("sliceto(", False), ("slice(", True)):
+        if expr.startswith(name) and expr.endswith(")"):
+            args = _split_top_args(expr[len(name):-1])
+            if args and len(args) == 2 and all(a.startswith("&") for a in args):
+                return args[0][1:], args[1][1:], inclusive
+    return None
+
 class AgoCodeGenerator:
     """
     Generates Rust code from an Ago AST.
@@ -131,6 +276,86 @@ class AgoCodeGenerator:
         self.lambda_counter = 0
         # Counter for temp variables
         self.temp_counter = 0
+        # (name, first line, end line) of each emitted user function
+        self.function_spans: list[tuple[str, int, int]] = []
+        # func name -> per-parameter flag: taken by value (mutated in body)
+        self.byval_params: dict[str, list[bool]] = {}
+        self.lambda_param_flags: dict[str, list[bool]] = {}
+        # Return-value conversion target of the function being generated
+        self._return_target: Optional[str] = None
+        # >0 while generating a closure body / a for-loop body
+        self._closure_depth = 0
+        self._for_depth = 0
+        self._in_function = False
+        # Native typed locals (see _with_native_locals): `-a` names stored as
+        # an i128 in `__n_<name>` in the function being generated.
+        self._natives: set[str] = set()
+        self._native_blocked: set[str] = set()
+        self._native_failed: set[str] = set()
+
+    # -- native typed locals -------------------------------------------------
+    #
+    # An `-a` local always holds an Int or inanis (values are converted on
+    # the way in).  When every assignment to it is integer arithmetic over
+    # literals and other native locals, it can never be inanis, so it is
+    # stored as a plain i128.  Reads materialise `AgoType::Int(__n_x)`, which
+    # the rest of the generator handles like any other value, and which the
+    # fast path turns back into native arithmetic.
+    #
+    # Code is generated optimistically, then checked: a native local that
+    # appears under its plain name anywhere in the output is used in a way
+    # this scheme does not cover, so it is blocked and the function is
+    # generated again.  A miss costs speed, never behaviour.
+
+    _STRING_LIT = re.compile(r'"(?:[^"\\]|\\.)*"')
+
+    def _with_native_locals(self, gen) -> None:
+        start = len(self.output_lines)
+        saved = (self.declared_vars.copy(), self.temp_counter, self.indent_level)
+        outer = (self._natives, self._native_blocked, self._native_failed)
+        blocked: set[str] = set()
+        while True:
+            self._natives, self._native_blocked, self._native_failed = set(), blocked, set()
+            gen()
+            bad = self._native_failed & self._natives
+            if self._natives:
+                text = self._STRING_LIT.sub('""', "\n".join(self.output_lines[start:]))
+                bad |= {n for n in self._natives if re.search(rf"\b{re.escape(n)}\b", text)}
+            if not bad:
+                break
+            blocked = blocked | bad
+            del self.output_lines[start:]
+            self.declared_vars = saved[0].copy()
+            self.temp_counter, self.indent_level = saved[1], saved[2]
+        self._natives, self._native_blocked, self._native_failed = outer
+
+    def _native_candidate(self, name: str) -> bool:
+        return (
+            _NATIVE_ENABLED
+            and conform_target(name) in _NATIVE_KINDS
+            and name not in self._native_blocked
+        )
+
+    @staticmethod
+    def _native_name(name: str) -> str:
+        return _NATIVE_KINDS[conform_target(name)][0] + name
+
+    def _native_ref(self, name: str) -> str:
+        """The AgoType value of a native local."""
+        return f"AgoType::{conform_target(name)}({self._native_name(name)})"
+
+    @staticmethod
+    def _native_code(expr: str, name: str) -> Optional[str]:
+        """Native Rust for `expr` stored into `name`, if it needs no check."""
+        target = conform_target(name)
+        if target == "Int":
+            return native_num(expr, "i")
+        if target == "Float":
+            return native_num(expr, "f")
+        return native_bool(expr)
+
+    def _is_native(self, name: str) -> bool:
+        return name in self._natives and name in self.declared_vars
 
     def _optimize_cast_chain(self, result: str, new_target: str) -> str:
         """
@@ -252,6 +477,28 @@ class AgoCodeGenerator:
         # Otherwise add &
         return f"&{expr}"
 
+    def _user_args(self, func: str, args: list[str]) -> list[str]:
+        """Arguments for a call to a user function.
+
+        Parameters the callee mutates are taken by value (the callee owns
+        its copy anyway), everything else by reference.  Passing ownership
+        lets temporaries flow in without a clone and lets ``x = f(x)`` move
+        ``x`` instead of copying it.
+        """
+        byval = self.byval_params.get(func, ())
+        lambdas = self.lambda_param_flags.get(func, ())
+        out = []
+        for i, arg in enumerate(args):
+            if i < len(lambdas) and lambdas[i]:
+                # -o parameters take an AgoLambda (an Rc) by value
+                owned = arg.endswith((")", "as AgoLambda", "as AgoLambda }"))
+                out.append(arg if owned else f"{arg}.clone()")
+            elif i < len(byval) and byval[i]:
+                out.append(self._ensure_owned(arg))
+            else:
+                out.append(self._make_ref(arg))
+        return out
+
     def indent(self) -> str:
         """Return current indentation string."""
         return "    " * self.indent_level
@@ -274,7 +521,10 @@ class AgoCodeGenerator:
         Note: as_type() takes &self, so we don't need to clone before casting.
         """
         clone_suffix = ".clone()" if need_owned else ""
-        
+
+        if self._is_native(name):
+            return self._native_ref(name)
+
         # Direct reference to declared variable
         if name in self.declared_vars:
             return f"{name}{clone_suffix}"
@@ -301,8 +551,13 @@ class AgoCodeGenerator:
                     # Found a base variable - generate cast
                     target_type = ENDING_TO_TARGET_TYPE.get(suffix)
                     if target_type:
+                        base = (
+                            self._native_ref(declared_var)
+                            if self._is_native(declared_var)
+                            else declared_var
+                        )
                         # as_type takes &self and returns owned AgoType
-                        return f"{declared_var}.as_type(TargetType::{target_type})"
+                        return f"{base}.as_type(TargetType::{target_type})"
 
         # Fall back to direct reference (may be undefined, will error at Rust compile)
         return f"{name}{clone_suffix}"
@@ -333,116 +588,54 @@ class AgoCodeGenerator:
         self.emit_raw("")
         self.emit_raw("fn main() {")
         self.indent_level += 1
+        self.emit("let _ago_out = OutputGuard;")
 
         # Process the AST
-        self._process_principio(ast)
+        self._with_native_locals(lambda: self._process_principio(ast))
 
         self.indent_level -= 1
         self.emit_raw("}")
 
-        return "\n".join(self.output_lines)
+        self._tree_shake()
+        code = "\n".join(self.output_lines)
+        # s["key"] on a plain variable: look the key up without allocating it
+        code = _GET_STR_KEY.sub(r"get_field(&\1, \2)", code)
+        # list[i] with a native local or literal index: no AgoType for i
+        code = _GET_INT_IDX.sub(r"get_at(&\1, \2)", code)
+        return _PUT_INT_IDX.sub(r"put_at(&mut \1, \2, ", code)
 
-    def _collect_lambdas(self, ast: Any, seen: set = None) -> None:
-        """First pass to collect all lambda declarations."""
-        if seen is None:
-            seen = set()
-        if ast is None:
+    def _tree_shake(self) -> None:
+        """Drop functions that are never referenced from main.
+
+        Every program is prefixed with the whole stdlib prelude; most of it
+        is unused, and rustc time grows with the amount of code it is given.
+        Reachability is computed over identifiers in the generated Rust, so
+        it is conservative (a name that merely appears keeps the function).
+        """
+        if not self.function_spans:
             return
-        # Use id() to track nodes we've already visited
-        node_id = id(ast)
-        if node_id in seen:
-            return
-        seen.add(node_id)
-
-        if isinstance(ast, (list, tuple)):
-            for item in ast:
-                self._collect_lambdas(item, seen)
-            return
-        if isinstance(ast, dict) or hasattr(ast, "parseinfo"):
-            d = to_dict(ast)
-            # Check if this is a lambda (has body but no name)
-            # Exclude loops (while has 'cond', for has 'iterator'/'iterable')
-            is_lambda = (
-                d.get("body") is not None
-                and "name" not in d
-                and "cond" not in d  # not a while loop
-                and "iterator" not in d  # not a for loop
-                and "iterable" not in d  # not a for loop
-            )
-            if is_lambda:
-                self._register_lambda(d)
-                # Don't recurse into lambda body (it's already processed)
-                return
-            
-            # For call_stmt/method chains, process keys in source order:
-            # recv (receiver), first (first call), then chain (rest of chain)
-            # This ensures lambdas are collected in left-to-right source order
-            priority_keys = ["recv", "first", "chain", "more"]
-            processed = set()
-            
-            for key in priority_keys:
-                if key in d and d[key] is not None:
-                    self._collect_lambdas(d[key], seen)
-                    processed.add(key)
-            
-            # Process remaining keys
-            for key, val in d.items():
-                if key not in processed and val is not None:
-                    self._collect_lambdas(val, seen)
-
-    def _register_lambda(self, d: dict) -> int:
-        """Register a lambda and return its ID."""
-        lambda_id = self.lambda_counter
-        self.lambda_counter += 1
-
-        params = self._parse_params(d.get("params"))
-
-        # Save current state
-        old_lines = self.output_lines
-        old_indent = self.indent_level
-        old_declared = self.declared_vars.copy()
-        old_in_lambda = getattr(self, "_in_id_lambda", False)
-
-        # Set up for lambda generation
-        self.output_lines = []
-        self.indent_level = 1
-
-        # Emit function header
-        self.output_lines.append(
-            f"fn __lambda_{lambda_id}(args: &[AgoType]) -> AgoType {{"
-        )
-
-        if params:
-            # Explicit params - unpack from args array
-            for i, p in enumerate(params):
-                self.emit(f"let {p} = args.get({i}).cloned().unwrap_or(AgoType::Null);")
-                self.declared_vars.add(p)
-            self._in_id_lambda = False
-        else:
-            # No explicit params - this is an `id` lambda
-            # Create the implicit `id` parameter from args[0]
-            self.emit("let id = args.get(0).cloned().unwrap_or(AgoType::Null);")
-            self.declared_vars.add("id")
-            self._in_id_lambda = True
-
-        # Generate body - for lambdas, the final expression is implicitly returned
-        body = d.get("body")
-        if body:
-            self._process_lambda_block(body)
-        else:
-            self.emit("AgoType::Null")
-
-        self.output_lines.append("}")
-
-        # Capture and restore state
-        lambda_code = "\n".join(self.output_lines)
-        self.output_lines = old_lines
-        self.indent_level = old_indent
-        self.declared_vars = old_declared
-        self._in_id_lambda = old_in_lambda
-
-        self.lambdas.append(lambda_code)
-        return lambda_id
+        word = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
+        lines = self.output_lines
+        bodies = {}
+        covered = set()
+        for name, start, end in self.function_spans:
+            bodies[name] = (start, end, set(word.findall("\n".join(lines[start:end]))))
+            covered.update(range(start, end))
+        rest = "\n".join(line for i, line in enumerate(lines) if i not in covered)
+        live: set[str] = set()
+        todo = [w for w in set(word.findall(rest)) if w in bodies]
+        while todo:
+            name = todo.pop()
+            if name in live:
+                continue
+            live.add(name)
+            todo.extend(w for w in bodies[name][2] if w in bodies and w not in live)
+        dead = set()
+        for name, (start, end, _) in bodies.items():
+            if name not in live:
+                dead.update(range(start, end))
+        if dead:
+            self.output_lines = [line for i, line in enumerate(lines) if i not in dead]
 
     def _process_lambda_block(self, block: Any) -> None:
         """Process a lambda block where the final statement is implicitly returned."""
@@ -615,32 +808,44 @@ class AgoCodeGenerator:
         self.emit_raw("    slice, sliceto, contains, elvis,")
         self.emit_raw("    unary_minus, unary_plus,")
         self.emit_raw("    get, set, inseri, removium, validate_list_type, into_iter,")
+        self.emit_raw("    get_field, set_field, put, validate_list, add_assign, OutputGuard, idiv, imod, int_range,")
+        self.emit_raw("    conform, fits, add_assign_as, get_at, put_at,")
         self.emit_raw("    dici, apertu, species, exei, aequalam, scribi, audies")
         self.emit_raw("};")
         self.emit_raw("use std::collections::HashMap;")
         self.emit_raw("use std::rc::Rc;")
 
-    def _collect_function_names(self, ast: Any) -> None:
+    def _collect_function_names(self, ast: Any, seen: Optional[set] = None) -> None:
         """Pre-pass: collect all user function names for stem resolution."""
         if ast is None:
             return
         if isinstance(ast, str):
             return
+        if seen is None:
+            seen = set()  # shared subtrees: visit each node once
         if isinstance(ast, (list, tuple)):
             for item in ast:
-                self._collect_function_names(item)
+                self._collect_function_names(item, seen)
             return
+        if id(ast) in seen:
+            return
+        seen.add(id(ast))
 
         d = to_dict(ast)
         # Method declaration: has name, params, body
         if "name" in d and "body" in d and "params" in d:
             func_name = str(d["name"])
             self.user_functions.add(func_name)
+            params = self._parse_params(d.get("params"))
+            plain = {p for p in params if not (len(p) > 1 and p.endswith("o"))}
+            mutated = self._find_mutated_vars(d.get("body"), plain)
+            self.byval_params[func_name] = [p in mutated for p in params]
+            self.lambda_param_flags[func_name] = [p not in plain for p in params]
         
         # Recurse into nested structures
         for key, val in d.items():
             if val is not None and key != "parseinfo":
-                self._collect_function_names(val)
+                self._collect_function_names(val, seen)
 
     def _collect_functions(self, ast: Any) -> None:
         """Generate all function declarations."""
@@ -656,7 +861,11 @@ class AgoCodeGenerator:
         d = to_dict(ast)
         # Method declaration: has name, params, body
         if "name" in d and "body" in d and "params" in d:
-            self._generate_function(ast)
+            start = len(self.output_lines)
+            self._with_native_locals(lambda: self._generate_function(ast))
+            self.function_spans.append(
+                (str(d["name"]), start, len(self.output_lines))
+            )
 
     def _process_principio(self, ast: Any) -> None:
         """Process the top-level principio rule."""
@@ -750,13 +959,12 @@ class AgoCodeGenerator:
                 if check_for_mutating_calls(d["call"], base_id):
                     return True
             
-            # Check chain
-            chain = d.get("chain")
-            if chain and check_for_mutating_calls(chain, base_id):
-                return True
-            
             return False
         
+        # The AST shares subtrees between keys (ops/postfix, call/meth):
+        # visit each node once, or nested expressions cost 2^depth.
+        seen: set[int] = set()
+
         def visit(node: Any) -> None:
             if node is None:
                 return
@@ -766,7 +974,10 @@ class AgoCodeGenerator:
                 for item in node:
                     visit(item)
                 return
-            
+            if id(node) in seen:
+                return
+            seen.add(id(node))
+
             d = to_dict(node)
             
             # Check for reassignment: target = value
@@ -789,17 +1000,12 @@ class AgoCodeGenerator:
             if isinstance(call_node, dict) or hasattr(call_node, "parseinfo"):
                 call_d = to_dict(call_node)
                 
-                # Old pattern support
-                first = call_d.get("first")
-                chain = call_d.get("chain")
-                first_id = get_first_identifier(first)
                 
-                if first_id and first_id in params:
-                    if chain and check_for_mutating_calls(chain, first_id):
-                        mutated.add(first_id)
-                
-                # New pattern: {expr: {base: {id: ...}, ops: [...]}}
+                # {expr: {base: {id: ...}, ops: [...]}}, or a bare postfix
+                # node {base, ops} (e.g. a lambda's implicit-return statement)
                 expr = call_d.get("expr")
+                if not expr and "base" in d and "ops" in d:
+                    expr = d
                 if expr:
                     expr_d = to_dict(expr)
                     base = expr_d.get("base")
@@ -909,13 +1115,17 @@ class AgoCodeGenerator:
         for name in params:
             if name in lambda_params:
                 param_parts.append(f"{name}: AgoLambda")
+            elif name in mutated_params:
+                # Mutated params are owned by the callee (see _user_args)
+                param_parts.append(f"mut {name}: AgoType")
             else:
-                # All non-lambda params are passed by reference
                 param_parts.append(f"{name}: &AgoType")
         param_str = ", ".join(param_parts)
 
         # Check if this function returns a lambda
-        returns_lambda = self._function_returns_lambda(body)
+        # The name's ending is the return type: only -o functions return
+        # lambdas (AgoType has no function variant).
+        returns_lambda = len(func_name) > 1 and func_name.endswith("o")
         return_type = "AgoLambda" if returns_lambda else "AgoType"
 
         # Emit function signature
@@ -923,13 +1133,24 @@ class AgoCodeGenerator:
         self.emit_raw(f"fn {func_name}({param_str}) -> {return_type} {{")
         self.indent_level += 1
 
+        # Arguments are converted to the type of their parameter's ending.
+        for name in params:
+            target = conform_target(name)
+            if target is None or name in lambda_params:
+                continue
+            if name in mutated_params:
+                self.emit(f"let mut {name} = conform({name}, TargetType::{target});")
+            else:
+                # Converted copy only when needed; no Cow, so no drop check
+                # on the (common) fitting path.
+                self.emit(f"let __cv_{name};")
+                self.emit(
+                    f"let {name}: &AgoType = if fits({name}, TargetType::{target}) "
+                    f"{{ {name} }} else {{ __cv_{name} = {name}.as_type(TargetType::{target}); &__cv_{name} }};"
+                )
+
         # Clone parameters at function start if they're mutated
         # For safety, also track which params we've cloned so we use the right variable
-        cloned_params = set()
-        for name in params:
-            if name in mutated_params:
-                self.emit(f"let mut {name} = {name}.clone();")
-                cloned_params.add(name)
 
         # Track parameters as declared
         old_declared = self.declared_vars.copy()
@@ -946,10 +1167,15 @@ class AgoCodeGenerator:
         # Track if current function returns lambda (for use in return generation)
         old_returns_lambda = getattr(self, "_current_func_returns_lambda", False)
         self._current_func_returns_lambda = returns_lambda
+        old_return_target = self._return_target
+        self._return_target = None if returns_lambda else conform_target(func_name)
 
         # Process body
+        old_in_function = self._in_function
+        self._in_function = True
         if body:
             self._process_block(body)
+        self._in_function = old_in_function
 
         # Default return if no explicit return (only for non-lambda returning functions)
         if not returns_lambda:
@@ -963,6 +1189,7 @@ class AgoCodeGenerator:
         self._lambda_params = old_lambda_params
         self._ref_params = old_ref_params
         self._current_func_returns_lambda = old_returns_lambda
+        self._return_target = old_return_target
 
     def _parse_params(self, params_node: Any) -> list[str]:
         """Parse parameter list into variable names."""
@@ -1110,6 +1337,11 @@ class AgoCodeGenerator:
         # First, generate the RHS expression (before removing old variables with same stem)
         # This allows `xarum := xarum` to work - RHS refers to existing `xas` variable
         expr = self._generate_expr(value)
+        native = None
+        if self._native_candidate(var_name):
+            native = self._native_code(expr, var_name)
+            if native is None:
+                self._native_failed.add(var_name)
         # Declaration needs an owned value
         expr = self._ensure_owned(expr)
 
@@ -1133,11 +1365,18 @@ class AgoCodeGenerator:
             "as": "bool",
             "erum": "string",
         }
+        if native is not None:
+            rust_type = _NATIVE_KINDS[conform_target(var_name)][1]
+            self.emit(f"let mut {self._native_name(var_name)}: {rust_type} = {native};")
+            self.declared_vars.add(var_name)
+            self._natives.add(var_name)
+            return
+
         if new_suffix in list_elem_types:
             elem_type = list_elem_types[new_suffix]
-            expr = f'validate_list_type({self._make_ref(expr)}, "{elem_type}")'
+            expr = f'validate_list({self._ensure_owned(expr)}, "{elem_type}")'
 
-        self.emit(f"let mut {var_name} = {expr};")
+        self.emit(f"let mut {var_name} = {typed_value(expr, var_name)};")
         self.declared_vars.add(var_name)
 
     def _generate_reassignment(self, stmt: Any) -> None:
@@ -1151,6 +1390,12 @@ class AgoCodeGenerator:
         has_index = index and isinstance(index, (list, tuple)) and len(index) > 0
 
         expr = self._generate_expr(value)
+        if not has_index and self._is_native(var_name):
+            native = self._native_code(expr, var_name)
+            if native is not None:
+                self.emit(f"{self._native_name(var_name)} = {native};")
+                return
+            self._native_failed.add(var_name)
         # Reassignment needs an owned value
         expr = self._ensure_owned(expr)
 
@@ -1162,8 +1407,12 @@ class AgoCodeGenerator:
             
             if len(index) == 1:
                 # Single index: var[idx] = value
-                idx_expr = self._generate_indexing(index[0])
-                self.emit(f"set(&mut {var_name}, {self._make_ref(idx_expr)}, &{temp_val});")
+                idx_expr = self._hoist_self_index(self._generate_indexing(index[0]), var_name)
+                lit = _STR_KEY.match(idx_expr)
+                if lit:
+                    self.emit(f"set_field(&mut {var_name}, {lit.group(1)}, {temp_val});")
+                else:
+                    self.emit(f"put(&mut {var_name}, {self._make_ref(idx_expr)}, {temp_val});")
             else:
                 # Multiple indices: var[idx1][idx2]... = value
                 # Strategy: get each nested container, modify innermost, set back up the chain
@@ -1174,7 +1423,8 @@ class AgoCodeGenerator:
                 #   set(&mut griduum, &1, &inner);
                 
                 # Generate index expressions
-                idx_exprs = [self._generate_indexing(idx) for idx in index]
+                idx_exprs = [self._hoist_self_index(self._generate_indexing(idx), var_name)
+                             for idx in index]
                 
                 # Get nested containers (all but the last index)
                 temp_vars = []
@@ -1193,7 +1443,36 @@ class AgoCodeGenerator:
                 for temp_container, idx_expr, parent in reversed(temp_vars):
                     self.emit(f"set(&mut {parent}, &{idx_expr}, &{temp_container});")
         else:
-            self.emit(f"{var_name} = {expr};")
+            # `x = f(x, ..)`: move x into the call instead of copying it.
+            # Safe when x occurs exactly once in the RHS (it is overwritten
+            # right after the call, and nothing else can observe the hole).
+            cloned = f"{var_name}.clone()"
+            uses = len(re.findall(rf"\b{re.escape(var_name)}\b", expr))
+            if cloned in expr and expr != cloned and uses == 1:
+                expr = expr.replace(cloned, f"std::mem::take(&mut {var_name})")
+            # `x = add(&x, rhs)` -> append in place (linear string building)
+            head = f"add(&{var_name}, "
+            if uses == 1 and expr.startswith(head) and _closes_at_end(expr, 3):
+                rhs = expr[len(head):-1]
+                if rhs.startswith("&"):
+                    fast = fast_value(rhs[1:])
+                    if fast != rhs[1:]:
+                        rhs = f"&{fast}"
+                target = conform_target(var_name)
+                if target is not None:
+                    self.emit(f"add_assign_as(&mut {var_name}, {rhs}, TargetType::{target});")
+                else:
+                    self.emit(f"add_assign(&mut {var_name}, {rhs});")
+                return
+            self.emit(f"{var_name} = {typed_value(expr, var_name)};")
+
+    def _hoist_self_index(self, idx_expr: str, var_name: str) -> str:
+        """`x[f(x)] = v`: evaluate the index before `x` is borrowed mutably."""
+        if not re.search(rf"\b{re.escape(var_name)}\b", idx_expr):
+            return idx_expr
+        tmp = f"__idx_{self._get_temp_counter()}"
+        self.emit(f"let {tmp} = {self._ensure_owned(idx_expr)};")
+        return tmp
 
     def _generate_indexing(self, index_node: Any) -> str:
         """Generate index expression."""
@@ -1216,6 +1495,29 @@ class AgoCodeGenerator:
 
         return "AgoType::Int(0)"
 
+    def _move_out(self, expr: str) -> str:
+        """``return local.clone()`` -> ``return local``: the local dies anyway.
+
+        Only in named functions, outside closures (captured values can't be
+        moved out of an ``Fn``) and outside for-loops (the loop iterator may
+        still borrow the variable).
+        """
+        if (
+            self._in_function
+            and self._closure_depth == 0
+            and self._for_depth == 0
+            and expr.endswith(".clone()")
+        ):
+            name = expr[:-8]
+            if (
+                name.isidentifier()
+                and name in self.declared_vars
+                and name not in getattr(self, "_ref_params", set())
+                and name not in getattr(self, "_lambda_params", set())
+            ):
+                return name
+        return expr
+
     def _generate_return(self, stmt: Any) -> None:
         """Generate return statement."""
         d = to_dict(stmt)
@@ -1224,13 +1526,13 @@ class AgoCodeGenerator:
             value = return_stmt[1]
             expr = self._generate_expr(value)
             # Return needs an owned value
-            expr = self._ensure_owned(expr)
-            self.emit(f"return {expr};")
+            expr = self._move_out(self._ensure_owned(expr))
+            self.emit(f"return {fast_value(expr, (lambda e, t=self._return_target: conform_expr(e, t)) if self._return_target else None)};")
         elif d.get("value"):
             expr = self._generate_expr(d["value"])
             # Return needs an owned value
-            expr = self._ensure_owned(expr)
-            self.emit(f"return {expr};")
+            expr = self._move_out(self._ensure_owned(expr))
+            self.emit(f"return {fast_value(expr, (lambda e, t=self._return_target: conform_expr(e, t)) if self._return_target else None)};")
         else:
             self.emit("return AgoType::Null;")
 
@@ -1241,7 +1543,7 @@ class AgoCodeGenerator:
         cond = d.get("cond")
         cond_expr = self._generate_expr(cond)
 
-        self.emit(f"if matches!({cond_expr}, AgoType::Bool(true)) {{")
+        self.emit(f"if {fast_cond(cond_expr)} {{")
         self.indent_level += 1
         self._process_block(d.get("then"))
         self.indent_level -= 1
@@ -1267,7 +1569,7 @@ class AgoCodeGenerator:
                 if elif_cond:
                     elif_expr = self._generate_expr(elif_cond)
                     self.emit(
-                        f"}} else if matches!({elif_expr}, AgoType::Bool(true)) {{"
+                        f"}} else if {fast_cond(elif_expr)} {{"
                     )
                     self.indent_level += 1
                     if elif_body:
@@ -1292,7 +1594,7 @@ class AgoCodeGenerator:
         cond = d.get("cond")
         cond_expr = self._generate_expr(cond)
 
-        self.emit(f"while matches!({cond_expr}, AgoType::Bool(true)) {{")
+        self.emit(f"while {fast_cond(cond_expr)} {{")
         self.indent_level += 1
         self._process_block(d.get("body"))
         self.indent_level -= 1
@@ -1317,8 +1619,34 @@ class AgoCodeGenerator:
                     shadowed_vars.append(existing_var)
                     self.declared_vars.discard(existing_var)
 
-        self.emit(f"for {iterator} in into_iter(&{iterable_expr}) {{")
-        self.indent_level += 1
+        # A loop variable the body assigns to must be bound `mut`
+        mut = "mut " if self._find_mutated_vars(d.get("body"), {iterator}) else ""
+        bounds = _range_literal(iterable_expr)
+        if bounds is not None:
+            # Range literal: iterate native i128 so rustc can see the
+            # iterator is always an Int (lets fast paths fold their checks).
+            lo, hi, inclusive = bounds
+            incl = "true" if inclusive else "false"
+            if conform_target(iterator) == "Int" and self._native_candidate(iterator):
+                self.emit(f"for {mut}__n_{iterator} in int_range(&{lo}, &{hi}, {incl}) {{")
+                self.indent_level += 1
+                self._natives.add(iterator)
+            else:
+                native = f"__it_{iterator}"
+                self.emit(f"for {native} in int_range(&{lo}, &{hi}, {incl}) {{")
+                self.indent_level += 1
+                self.emit(f"let {mut}{iterator} = AgoType::Int({native});")
+        else:
+            target = conform_target(iterator)
+            loop_var = iterator if target is not None else f"{mut}{iterator}"
+            src = iterable_expr
+            if src.isidentifier() and self._find_mutated_vars(d.get("body"), {src}):
+                # the body changes the list: iterate over a snapshot of it
+                src = f"{src}.clone()"
+            self.emit(f"for {loop_var} in into_iter(&{src}) {{")
+            self.indent_level += 1
+            if target is not None:
+                self.emit(f"let {mut}{iterator} = conform({iterator}, TargetType::{target});")
         self.declared_vars.add(iterator)
         
         # Track this as a loop iterator (needs cloning when passed to lambdas)
@@ -1326,7 +1654,9 @@ class AgoCodeGenerator:
             self._loop_iterators = set()
         self._loop_iterators.add(iterator)
         
+        self._for_depth += 1
         self._process_block(d.get("body"))
+        self._for_depth -= 1
         
         # Remove from loop iterators
         self._loop_iterators.discard(iterator)
@@ -1385,7 +1715,7 @@ class AgoCodeGenerator:
         if d.get("int") is not None:
             return f"AgoType::Int({d['int']})"
         if d.get("float") is not None:
-            return f"AgoType::Float({d['float']})"
+            return f"AgoType::Float({_rust_float(d['float'])})"
         if d.get("str") is not None:
             # String literal - remove surrounding quotes for Rust
             s = d["str"]
@@ -1431,10 +1761,6 @@ class AgoCodeGenerator:
         # Direct call_stmt (has first with func, or has chain for method calls)
         if d.get("first") is not None:
             first = d["first"]
-            chain = d.get("chain")
-            # Method chain: identifier.method() or method chain
-            if chain and isinstance(chain, (list, tuple)) and len(chain) > 0:
-                return self._generate_call(d)
             # Simple function call
             first_d = to_dict(first) if not isinstance(first, str) else {}
             # Handle new chain_elem structure: {call: {...}} or {field: ...}
@@ -1447,18 +1773,6 @@ class AgoCodeGenerator:
         # The grammar creates both 'base'/'ops' and 'postfix' at the same level
         if d.get("base") is not None:
             return self._generate_postfix(d)
-
-        # Method chain (legacy support)
-        if d.get("mchain") is not None:
-            return self._generate_method_chain(d["mchain"])
-
-        # Indexed access (legacy support)
-        if d.get("indexed") is not None:
-            return self._generate_indexed(d["indexed"])
-
-        # Struct field access - base and chain are in the same dict as struct_indexed
-        if d.get("struct_indexed") is not None:
-            return self._generate_struct_indexed(d)
 
         # Ternary operator (condition ? true_val : false_val)
         if d.get("condition") is not None and d.get("true_val") is not None and d.get("false_val") is not None:
@@ -1482,6 +1796,16 @@ class AgoCodeGenerator:
 
         return "AgoType::Null"
 
+    @staticmethod
+    def _native_logic(op: str, left: str, right: str) -> Optional[str]:
+        """`et`/`vel` as and()/or() when both sides are native bools whose
+        evaluation cannot panic: then evaluating the right side unconditionally
+        (as the fast path does) is indistinguishable from short-circuiting."""
+        expr = f"{op}(&{left}, &{right})"
+        if native_bool(expr) is None or may_panic(left) or may_panic(right):
+            return None
+        return expr
+
     def _generate_ternary(self, d: dict) -> str:
         """Generate ternary operator (condition ? true_val : false_val)."""
         condition = self._generate_expr(d.get("condition"))
@@ -1502,12 +1826,22 @@ class AgoCodeGenerator:
             left = self._generate_expr(d.get("left"))
             right = self._generate_expr(d.get("right"))
             # If left is false, return false without evaluating right
+            native = self._native_logic("and", left, right)
+            if native:
+                return native
+            # The branch value is returned by value: a plain variable must be
+            # cloned, or `x et flagam` moves flagam (use-after-move in loops).
+            right = self._ensure_owned(right)
             return f"(if matches!(({left}).as_type(TargetType::Bool), AgoType::Bool(true)) {{ {right} }} else {{ AgoType::Bool(false) }})"
 
         if op == "vel":
             left = self._generate_expr(d.get("left"))
             right = self._generate_expr(d.get("right"))
             # If left is true, return true without evaluating right
+            native = self._native_logic("or", left, right)
+            if native:
+                return native
+            right = self._ensure_owned(right)
             return f"(if matches!(({left}).as_type(TargetType::Bool), AgoType::Bool(true)) {{ AgoType::Bool(true) }} else {{ {right} }})"
 
         left = self._generate_expr(d.get("left"))
@@ -1572,325 +1906,7 @@ class AgoCodeGenerator:
         """Generate function call or method chain."""
         d = to_dict(call_node)
 
-        # Check if this is a method chain (first is identifier, chain has methods)
         first = d.get("first")
-        chain = d.get("chain")
-
-        recv = d.get("recv")
-        
-        if first and chain and isinstance(chain, (list, tuple)) and len(chain) > 0:
-            # Method chain: receiver.method1().method2()
-            # Track base variable name for mutating functions
-            base_var_name = None
-            if isinstance(first, str):
-                base_var_name = first
-            
-            # first is the receiver (identifier or call)
-            result = None  # Track whether result was set
-            if isinstance(first, str):
-                result = self._generate_variable_ref(first)
-            else:
-                first_d = to_dict(first)
-                # Handle new chain_elem structure: {call: {...}} or {field: ...}
-                if first_d.get("call"):
-                    first_d = to_dict(first_d["call"])
-                elif first_d.get("field"):
-                    # Field access as first element - treat as variable reference
-                    field_name = str(first_d["field"])
-                    result = self._generate_variable_ref(field_name)
-                    base_var_name = field_name
-                    first_d = {}  # Skip the func check below
-                if first_d.get("func"):
-                    # first is a nodotcall_stmt (method call)
-                    func_name = str(first_d.get("func"))
-                    args = []
-                    if first_d.get("args"):
-                        args = self._parse_args(first_d["args"])
-                    
-                    # Generate receiver expression if there is one
-                    recv_expr = None
-                    if recv is not None:
-                        recv_expr = self._generate_expr(recv)
-                    
-                    # Check if func_name is a bare type suffix (type cast)
-                    # e.g., (0..10).aem() should cast to IntList, not call aem()
-                    if (
-                        not args
-                        and func_name in ENDING_TO_TARGET_TYPE
-                        and func_name not in STDLIB_FUNCTIONS
-                        and func_name not in self.user_functions
-                        and recv_expr is not None
-                    ):
-                        # This is a type cast
-                        target_type = ENDING_TO_TARGET_TYPE[func_name]
-                        result = f"{recv_expr}.as_type(TargetType::{target_type})"
-                    else:
-                        # This is a function call
-                        if recv_expr is not None:
-                            args = [recv_expr] + args
-                        
-                        # Check for stem-based function call (e.g., mina() -> minium())
-                        actual_func = func_name
-                        cast_suffix = None
-                        if func_name not in self.user_functions and func_name not in STDLIB_FUNCTIONS:
-                            suffix, stem = get_suffix_and_stem(func_name)
-                            if stem and suffix:
-                                for uf in self.user_functions:
-                                    uf_suffix, uf_stem = get_suffix_and_stem(uf)
-                                    if uf_stem == stem:
-                                        actual_func = uf
-                                        cast_suffix = suffix
-                                        break
-                        
-                        # Add references for stdlib functions
-                        if actual_func in STDLIB_FUNCTIONS:
-                            ref_args = []
-                            for i, arg in enumerate(args):
-                                if actual_func in MUTATING_STDLIB_FUNCTIONS and i == 0:
-                                    if arg.endswith(".clone()"):
-                                        arg = arg[:-8]
-                                    if not arg.startswith("&mut"):
-                                        ref_args.append(f"&mut {arg}")
-                                    else:
-                                        ref_args.append(arg)
-                                elif not arg.startswith("&"):
-                                    ref_args.append(f"&{arg}")
-                                else:
-                                    ref_args.append(arg)
-                            args_str = ", ".join(ref_args)
-                        else:
-                            # User-defined functions take &AgoType by reference
-                            ref_args = [self._make_ref(arg) for arg in args]
-                            args_str = ", ".join(ref_args)
-                        result = f"{actual_func}({args_str})"
-                        
-                        if cast_suffix and cast_suffix in ENDING_TO_TARGET_TYPE:
-                            target_type = ENDING_TO_TARGET_TYPE[cast_suffix]
-                            result = f"{result}.as_type(TargetType::{target_type})"
-                elif result is None:
-                    # Only generate expr if result wasn't already set (e.g., by field branch)
-                    result = self._generate_expr(first)
-
-            # Process chain
-            for item in chain:
-                if item is None or item == ".":
-                    continue
-                if isinstance(item, (list, tuple)):
-                    for sub in item:
-                        if sub == "." or sub is None:
-                            continue
-                        if isinstance(sub, dict) or hasattr(sub, "parseinfo"):
-                            sub_d = to_dict(sub)
-                            # Handle new chain_elem structure: {call: {...}} or {field: ...}
-                            if sub_d.get("call"):
-                                sub_d = to_dict(sub_d["call"])
-                            elif sub_d.get("field"):
-                                # Field access - generate struct field access
-                                field_name = str(sub_d["field"])
-                                result = f'get(&{result}, &AgoType::String("{field_name}".to_string()))'
-                                continue
-                            func_name = sub_d.get("func")
-                            if func_name:
-                                func_name_str = str(func_name)
-                                args = []
-                                if sub_d.get("args"):
-                                    args = self._parse_args(sub_d["args"])
-                                # Check if this is a type cast (no args, name is or ends with type suffix)
-                                # BUT only if it's not a known stdlib or user function
-                                if (
-                                    not args
-                                    and func_name_str not in STDLIB_FUNCTIONS
-                                    and func_name_str not in self.user_functions
-                                ):
-                                    # First check if the name IS a type suffix (e.g., .a(), .es())
-                                    # ONLY bare suffixes like .es(), .a() are pure type casts
-                                    if func_name_str in ENDING_TO_TARGET_TYPE:
-                                        target_type = ENDING_TO_TARGET_TYPE[
-                                            func_name_str
-                                        ]
-                                        # Use optimization for chained casts
-                                        result = self._optimize_cast_chain(result, target_type)
-                                        continue
-                                    # For stem+suffix names (like .mines()), check if there's a matching
-                                    # function first. If not, it's a type cast on a variable.
-                                    suffix, stem = get_suffix_and_stem(func_name_str)
-                                    if suffix and suffix in ENDING_TO_TARGET_TYPE:
-                                        # Check if there's a user function with this stem
-                                        found_func = None
-                                        for uf in self.user_functions:
-                                            uf_suffix, uf_stem = get_suffix_and_stem(uf)
-                                            if uf_stem == stem:
-                                                found_func = uf
-                                                break
-                                        if found_func is None:
-                                            # No function with this stem - just a type cast
-                                            target_type = ENDING_TO_TARGET_TYPE[suffix]
-                                            # Use optimization for chained casts
-                                            result = self._optimize_cast_chain(result, target_type)
-                                            continue
-                                        # Otherwise fall through to stem-based function call
-                                # Try stem-based function resolution
-                                actual_func_name = func_name_str
-                                cast_target = None
-                                if (
-                                    func_name_str not in self.user_functions
-                                    and func_name_str not in STDLIB_FUNCTIONS
-                                ):
-                                    call_suffix, call_stem = get_suffix_and_stem(func_name_str)
-                                    if call_stem and call_suffix:
-                                        for uf in self.user_functions:
-                                            uf_suffix, uf_stem = get_suffix_and_stem(uf)
-                                            if uf_stem == call_stem and uf != func_name_str:
-                                                actual_func_name = uf
-                                                cast_target = ENDING_TO_RUST_TARGET.get(call_suffix)
-                                                break
-                                
-                                # Handle mutating stdlib functions
-                                if actual_func_name in MUTATING_STDLIB_FUNCTIONS and base_var_name:
-                                    actual_var = base_var_name
-                                    if base_var_name not in self.declared_vars:
-                                        suffix, stem = get_suffix_and_stem(base_var_name)
-                                        if stem:
-                                            for dv in self.declared_vars:
-                                                dv_suffix, dv_stem = get_suffix_and_stem(dv)
-                                                if dv_stem == stem:
-                                                    actual_var = dv
-                                                    break
-                                    
-                                    # Check if any args reference the variable being mutated
-                                    # If so, evaluate them into temp vars first to avoid borrow conflicts
-                                    ref_args = []
-                                    for arg in args:
-                                        if actual_var in arg:
-                                            temp_var = f"__temp_{self._get_temp_counter()}"
-                                            self.emit(f"let {temp_var} = {arg};")
-                                            ref_args.append(f"&{temp_var}")
-                                        elif not arg.startswith("&"):
-                                            ref_args.append(f"&{arg}")
-                                        else:
-                                            ref_args.append(arg)
-                                    
-                                    receiver = f"&mut {actual_var}"
-                                    all_args = [receiver] + ref_args
-                                elif actual_func_name in STDLIB_FUNCTIONS:
-                                    # Stdlib functions take &AgoType references
-                                    receiver = (
-                                        f"&{result}"
-                                        if not result.startswith("&")
-                                        else result
-                                    )
-                                    ref_args = [f"&{arg}" if not arg.startswith("&") else arg for arg in args]
-                                    all_args = [receiver] + ref_args
-                                else:
-                                    # User-defined functions take &AgoType by reference
-                                    ref_args = [self._make_ref(arg) for arg in args]
-                                    all_args = [self._make_ref(result)] + ref_args
-                                result = f"{actual_func_name}({', '.join(all_args)})"
-                                
-                                # Apply cast if needed
-                                if cast_target:
-                                    result = f"{result}.as_type(TargetType::{cast_target})"
-                else:
-                    item_d = to_dict(item) if not isinstance(item, str) else {}
-                    func_name = item_d.get("func")
-                    if func_name:
-                        func_name_str = str(func_name)
-                        args = []
-                        if item_d.get("args"):
-                            args = self._parse_args(item_d["args"])
-                        # Check if this is a type cast (no args, name is or ends with type suffix)
-                        # BUT only if it's not a known stdlib or user function
-                        if (
-                            not args
-                            and func_name_str not in STDLIB_FUNCTIONS
-                            and func_name_str not in self.user_functions
-                        ):
-                            # First check if the name IS a type suffix (e.g., .a(), .es())
-                            # ONLY bare suffixes like .es(), .a() are pure type casts
-                            if func_name_str in ENDING_TO_TARGET_TYPE:
-                                target_type = ENDING_TO_TARGET_TYPE[func_name_str]
-                                # Use optimization for chained casts
-                                result = self._optimize_cast_chain(result, target_type)
-                                continue
-                            # For stem+suffix names (like .mines()), check if there's a matching
-                            # function first. If not, it's a type cast on a variable.
-                            suffix, stem = get_suffix_and_stem(func_name_str)
-                            if suffix and suffix in ENDING_TO_TARGET_TYPE:
-                                # Check if there's a user function with this stem
-                                found_func = None
-                                for uf in self.user_functions:
-                                    uf_suffix, uf_stem = get_suffix_and_stem(uf)
-                                    if uf_stem == stem:
-                                        found_func = uf
-                                        break
-                                if found_func is None:
-                                    # No function with this stem - just a type cast
-                                    target_type = ENDING_TO_TARGET_TYPE[suffix]
-                                    # Use optimization for chained casts
-                                    result = self._optimize_cast_chain(result, target_type)
-                                    continue
-                                # Otherwise fall through to stem-based function call
-                        # Try stem-based function resolution
-                        actual_func_name = func_name_str
-                        cast_target = None
-                        if (
-                            func_name_str not in self.user_functions
-                            and func_name_str not in STDLIB_FUNCTIONS
-                        ):
-                            call_suffix, call_stem = get_suffix_and_stem(func_name_str)
-                            if call_stem and call_suffix:
-                                for uf in self.user_functions:
-                                    uf_suffix, uf_stem = get_suffix_and_stem(uf)
-                                    if uf_stem == call_stem and uf != func_name_str:
-                                        actual_func_name = uf
-                                        cast_target = ENDING_TO_RUST_TARGET.get(call_suffix)
-                                        break
-                        
-                        # Handle mutating stdlib functions
-                        if actual_func_name in MUTATING_STDLIB_FUNCTIONS and base_var_name:
-                            actual_var = base_var_name
-                            if base_var_name not in self.declared_vars:
-                                suffix, stem = get_suffix_and_stem(base_var_name)
-                                if stem:
-                                    for dv in self.declared_vars:
-                                        dv_suffix, dv_stem = get_suffix_and_stem(dv)
-                                        if dv_stem == stem:
-                                            actual_var = dv
-                                            break
-                            
-                            # Check if any args reference the variable being mutated
-                            # If so, evaluate them into temp vars first to avoid borrow conflicts
-                            ref_args = []
-                            for arg in args:
-                                if actual_var in arg:
-                                    temp_var = f"__temp_{self._get_temp_counter()}"
-                                    self.emit(f"let {temp_var} = {arg};")
-                                    ref_args.append(f"&{temp_var}")
-                                elif not arg.startswith("&"):
-                                    ref_args.append(f"&{arg}")
-                                else:
-                                    ref_args.append(arg)
-                            
-                            receiver = f"&mut {actual_var}"
-                            all_args = [receiver] + ref_args
-                        elif actual_func_name in STDLIB_FUNCTIONS:
-                            # Stdlib functions take &AgoType references
-                            receiver = (
-                                f"&{result}" if not result.startswith("&") else result
-                            )
-                            ref_args = [f"&{arg}" if not arg.startswith("&") else arg for arg in args]
-                            all_args = [receiver] + ref_args
-                        else:
-                            # User-defined functions take &AgoType by reference
-                            ref_args = [self._make_ref(arg) for arg in args]
-                            all_args = [self._make_ref(result)] + ref_args
-                        result = f"{actual_func_name}({', '.join(all_args)})"
-                        
-                        # Apply cast if needed
-                        if cast_target:
-                            result = self._optimize_cast_chain(result, cast_target)
-
-            return result
 
         # Check for recv (method chain on literal like "string".dici())
         recv = d.get("recv")
@@ -1941,15 +1957,8 @@ class AgoCodeGenerator:
             # Check if this is a lambda variable (ends with 'o' and is a declared var)
             if func_name in self.declared_vars:
                 # Lambda call - pass args as slice
-                # Clone args that are loop iterators (they'd be moved into the array otherwise)
-                loop_iters = getattr(self, "_loop_iterators", set())
-                cloned_args = []
-                for arg in args:
-                    if arg in loop_iters:
-                        cloned_args.append(f"{arg}.clone()")
-                    else:
-                        cloned_args.append(arg)
-                args_str = ", ".join(cloned_args)
+                # The slice holds owned values: clone references and locals
+                args_str = ", ".join(self._ensure_owned(arg) for arg in args)
                 return f"{func_name}(&[{args_str}])"
 
             # Check for stem-based function call (e.g., aae() to call aa() and cast to float)
@@ -1994,8 +2003,7 @@ class AgoCodeGenerator:
                 args_str = ", ".join(ref_args)
             else:
                 # User-defined function - pass by reference
-                ref_args = [self._make_ref(arg) for arg in args]
-                args_str = ", ".join(ref_args)
+                args_str = ", ".join(self._user_args(actual_func_name, args))
 
             call_expr = f"{actual_func_name}({args_str})"
 
@@ -2049,7 +2057,7 @@ class AgoCodeGenerator:
         if base_d.get("int") is not None:
             result = f"AgoType::Int({base_d['int']})"
         elif base_d.get("float") is not None:
-            result = f"AgoType::Float({base_d['float']})"
+            result = f"AgoType::Float({_rust_float(base_d['float'])})"
         elif base_d.get("str") is not None:
             result = f"AgoType::String({base_d['str']}.to_string())"
         elif base_d.get("roman") is not None:
@@ -2163,7 +2171,7 @@ class AgoCodeGenerator:
                     # If it's a string literal, it will have quotes - strip them
                     if field_name_str.startswith('"') and field_name_str.endswith('"'):
                         field_name_str = field_name_str[1:-1]
-                    result = f'get(&{result}, &AgoType::String("{field_name_str}".to_string()))'
+                    result = f'get_field(&{result}, "{field_name_str}")'
         
         return result
 
@@ -2248,8 +2256,7 @@ class AgoCodeGenerator:
             all_args = [receiver] + ref_args
         else:
             # User-defined functions
-            ref_args = [self._make_ref(arg) for arg in args]
-            all_args = [self._make_ref(receiver_expr)] + ref_args
+            all_args = self._user_args(actual_func_name, [receiver_expr] + args)
         
         result = f"{actual_func_name}({', '.join(all_args)})"
         
@@ -2257,238 +2264,6 @@ class AgoCodeGenerator:
         if cast_target:
             result = f"{result}.as_type(TargetType::{cast_target})"
         
-        return result
-
-    def _generate_method_chain(self, mchain: Any) -> str:
-        """Generate method chain: a.b().c(d) -> c(&a, d)."""
-        if isinstance(mchain, (list, tuple)) and len(mchain) >= 2:
-            base = mchain[0]
-            chain = mchain[1] if len(mchain) > 1 else None
-        else:
-            d = to_dict(mchain)
-            base = d.get("base")
-            chain = d.get("chain")
-
-        # Track base variable name for mutating functions
-        base_var_name = None
-        base_d = to_dict(base) if not isinstance(base, str) else {}
-        if isinstance(base, str):
-            base_var_name = base
-        elif base_d.get("id"):
-            base_var_name = str(base_d["id"])
-
-        result = self._generate_expr(base)
-
-        if chain and isinstance(chain, (list, tuple)):
-            for item in chain:
-                if item is None or item == ".":
-                    continue
-
-                method = None
-                if isinstance(item, (list, tuple)):
-                    for sub in item:
-                        if sub != "." and sub is not None:
-                            if isinstance(sub, dict) or hasattr(sub, "parseinfo"):
-                                method = sub
-                                break
-                else:
-                    item_d = to_dict(item) if not isinstance(item, str) else {}
-                    method = item_d.get("method") or item_d.get("more")
-
-                if method:
-                    method_d = to_dict(method)
-                    # Handle new chain_elem structure: {call: {...}} or {field: ...}
-                    if method_d.get("call"):
-                        method_d = to_dict(method_d["call"])
-                    elif method_d.get("field"):
-                        # Field access - generate struct field access
-                        field_name = str(method_d["field"])
-                        result = f'get(&{result}, &AgoType::String("{field_name}".to_string()))'
-                        continue
-                    func_name = method_d.get("func")
-                    if func_name:
-                        func_name_str = str(func_name)
-                        args = []
-                        args_node = method_d.get("args")
-                        if args_node:
-                            args = self._parse_args(args_node)
-                        # Check if this is a type cast (no args, name is or ends with type suffix)
-                        # BUT only if it's not a known stdlib or user function
-                        if (
-                            not args
-                            and func_name_str not in STDLIB_FUNCTIONS
-                            and func_name_str not in self.user_functions
-                        ):
-                            # First check if the name IS a type suffix (e.g., .a(), .es())
-                            # ONLY bare suffixes are allowed for casting
-                            if func_name_str in ENDING_TO_TARGET_TYPE:
-                                target_type = ENDING_TO_TARGET_TYPE[func_name_str]
-                                # Use optimization for chained casts
-                                result = self._optimize_cast_chain(result, target_type)
-                                continue
-                            # Check if it's a stem-based function call (e.g., .mines() calls minium())
-                            suffix, stem = get_suffix_and_stem(func_name_str)
-                            if suffix and stem:
-                                # Look for a user function with the same stem
-                                found_func = None
-                                for uf in self.user_functions:
-                                    uf_suffix, uf_stem = get_suffix_and_stem(uf)
-                                    if uf_stem == stem and uf != func_name_str:
-                                        found_func = uf
-                                        break
-                                if found_func:
-                                    # Call the function with receiver as first arg, then cast result
-                                    # User functions now take &AgoType
-                                    receiver = self._make_ref(result)
-                                    call_result = f"{found_func}({receiver})"
-                                    if suffix in ENDING_TO_TARGET_TYPE:
-                                        target_type = ENDING_TO_TARGET_TYPE[suffix]
-                                        # Use optimization for chained casts
-                                        result = self._optimize_cast_chain(call_result, target_type)
-                                    else:
-                                        result = call_result
-                                    continue
-                                else:
-                                    # No matching function found - this is an error
-                                    # Don't silently cast, let it fail at Rust compile time
-                                    # with a clear "unknown function" error
-                                    pass  # Fall through to regular method call which will error
-                        
-                        # Stem-based function resolution (e.g., appendaem -> appenduum)
-                        actual_func_name = func_name_str
-                        cast_target = None
-                        if (
-                            func_name_str not in self.user_functions
-                            and func_name_str not in STDLIB_FUNCTIONS
-                        ):
-                            call_suffix, call_stem = get_suffix_and_stem(func_name_str)
-                            if call_stem and call_suffix:
-                                for uf in self.user_functions:
-                                    uf_suffix, uf_stem = get_suffix_and_stem(uf)
-                                    if uf_stem == call_stem and uf != func_name_str:
-                                        actual_func_name = uf
-                                        cast_target = ENDING_TO_RUST_TARGET.get(call_suffix)
-                                        break
-                        
-                        # Method chaining: receiver becomes first arg
-                        # For mutating stdlib functions, use &mut on the base variable
-                        if actual_func_name in MUTATING_STDLIB_FUNCTIONS and base_var_name:
-                            # Resolve the actual variable name (handle stem-based references)
-                            actual_var = base_var_name
-                            if base_var_name not in self.declared_vars:
-                                suffix, stem = get_suffix_and_stem(base_var_name)
-                                if stem:
-                                    for dv in self.declared_vars:
-                                        dv_suffix, dv_stem = get_suffix_and_stem(dv)
-                                        if dv_stem == stem:
-                                            actual_var = dv
-                                            break
-                            
-                            # Check if any args reference the variable being mutated
-                            # If so, evaluate them into temp vars first to avoid borrow conflicts
-                            ref_args = []
-                            for arg in args:
-                                # Check if arg references the variable being mutated (by stem)
-                                _, base_stem = get_suffix_and_stem(actual_var)
-                                if base_stem and actual_var in arg:
-                                    # Need to evaluate this arg first
-                                    temp_var = f"__temp_{self._get_temp_counter()}"
-                                    self.emit(f"let {temp_var} = {arg};")
-                                    ref_args.append(f"&{temp_var}")
-                                elif not arg.startswith("&"):
-                                    ref_args.append(f"&{arg}")
-                                else:
-                                    ref_args.append(arg)
-                            
-                            receiver = f"&mut {actual_var}"
-                            all_args = [receiver] + ref_args
-                        elif actual_func_name in STDLIB_FUNCTIONS:
-                            # Stdlib functions take &AgoType references
-                            receiver = (
-                                f"&{result}" if not result.startswith("&") else result
-                            )
-                            ref_args = [f"&{arg}" if not arg.startswith("&") else arg for arg in args]
-                            all_args = [receiver] + ref_args
-                        else:
-                            # User-defined functions take &AgoType by reference
-                            ref_args = [self._make_ref(arg) for arg in args]
-                            all_args = [self._make_ref(result)] + ref_args
-                        result = f"{actual_func_name}({', '.join(all_args)})"
-                        
-                        # Apply cast if stem resolution found a different suffix
-                        if cast_target:
-                            result = f"{result}.as_type(TargetType::{cast_target})"
-
-        return result
-
-    def _generate_indexed(self, indexed: Any) -> str:
-        """Generate indexed access."""
-        if hasattr(indexed, "__iter__"):
-            items = list(indexed)
-            if items:
-                base = items[0]
-                if isinstance(base, str):
-                    # Use _generate_variable_ref to handle stem-based variable resolution
-                    base_expr = self._generate_variable_ref(base)
-                else:
-                    base_expr = self._generate_expr(base)
-
-                # Get index expression
-                if len(items) > 1:
-                    idx_node = items[1]
-                    idx_d = to_dict(idx_node)
-                    # The index expression is in 'expr' at the top level
-                    expr = idx_d.get("expr")
-                    if expr:
-                        idx_expr = self._generate_expr(expr)
-                        return f"get(&{base_expr}, &{idx_expr})"
-                    # Fallback: check indexes array for backwards compatibility
-                    indexes = idx_d.get("indexes", [])
-                    if indexes and len(indexes) > 0:
-                        first_idx = indexes[0]
-                        first_d = to_dict(first_idx)
-                        idx_expr = self._generate_expr(first_d.get("expr"))
-                        return f"get(&{base_expr}, &{idx_expr})"
-
-        return "AgoType::Null"
-
-    def _generate_struct_indexed(self, struct_indexed: Any) -> str:
-        """Generate struct field access."""
-        d = to_dict(struct_indexed)
-        base = d.get("base")
-        chain = d.get("chain")
-
-        result = self._generate_expr(base)
-
-        if chain:
-            for item in chain:
-                if item is None or item == ".":
-                    continue
-
-                # Handle different chain formats
-                field_name = None
-
-                if isinstance(item, str):
-                    if item != ".":
-                        field_name = item
-                elif isinstance(item, (list, tuple)):
-                    # Chain item is like ['.', 'fieldname'] or ['.', '"field name"']
-                    for sub in item:
-                        if sub and sub != ".":
-                            field_name = sub if isinstance(sub, str) else str(sub)
-                            break
-                else:
-                    item_d = to_dict(item)
-                    field_name = item_d.get("sub_item")
-
-                if field_name:
-                    # Handle quoted vs unquoted field names
-                    if field_name.startswith('"') and field_name.endswith('"'):
-                        key = field_name  # Already quoted
-                    else:
-                        key = f'"{field_name}"'
-                    result = f"get(&{result}, &AgoType::String({key}.to_string()))"
-
         return result
 
     def _generate_list(self, list_node: Any) -> str:
@@ -2540,7 +2315,9 @@ class AgoCodeGenerator:
         if not items:
             return "AgoType::ListAny(vec![])"
 
-        items_str = ", ".join(items)
+        # Elements are moved into the vec: variables and by-ref params must
+        # be cloned (else `[xa, ya]` moves xa, or puts a &AgoType in the vec).
+        items_str = ", ".join(self._ensure_owned(item) for item in items)
         return f"AgoType::ListAny(vec![{items_str}])"
 
     def _generate_struct(self, struct_node: Any) -> str:
@@ -2566,7 +2343,7 @@ class AgoCodeGenerator:
                                 key_str = key
                             else:
                                 key_str = f'"{key}"'
-                            val_expr = self._generate_expr(value)
+                            val_expr = self._ensure_owned(self._generate_expr(value))
                             pairs.append(f"({key_str}.to_string(), {val_expr})")
                             i += 3
                             continue
@@ -2590,8 +2367,8 @@ class AgoCodeGenerator:
 
         if pairs:
             pairs_str = ", ".join(pairs)
-            return f"AgoType::Struct(HashMap::from([{pairs_str}]))"
-        return "AgoType::Struct(HashMap::new())"
+            return f"AgoType::Struct(Box::new(HashMap::from([{pairs_str}])))"
+        return "AgoType::Struct(Box::default())"
 
     def _find_captured_vars(self, body: Any, local_vars: set) -> set:
         """Find variables used in lambda body that aren't locally declared.
@@ -2599,7 +2376,8 @@ class AgoCodeGenerator:
         These are 'captured' variables that need to be cloned for move closures.
         """
         used_vars = set()
-        
+        seen: set[int] = set()  # shared subtrees: visit each node once
+
         def visit(node):
             if node is None:
                 return
@@ -2613,6 +2391,9 @@ class AgoCodeGenerator:
                     visit(item)
                 return
             if isinstance(node, dict) or hasattr(node, "parseinfo"):
+                if id(node) in seen:
+                    return
+                seen.add(id(node))
                 d = to_dict(node)
                 # Check for identifier references
                 if "id" in d and isinstance(d["id"], str):
@@ -2651,8 +2432,11 @@ class AgoCodeGenerator:
         params = self._parse_params(d.get("params"))
         body = d.get("body")
         
-        # Build the set of local variables (params + id if implicit)
+        # Build the set of local variables (params + id if implicit).
+        # With exactly one parameter, `id` (and ida, ides, ...) names it too.
         local_vars = set(params) if params else {"id"}
+        if params and len(params) == 1:
+            local_vars.add("id")
         
         # Find captured variables from outer scope
         captured = self._find_captured_vars(body, local_vars)
@@ -2662,20 +2446,39 @@ class AgoCodeGenerator:
         old_indent = self.indent_level
         old_declared = self.declared_vars.copy()
         old_in_lambda = getattr(self, "_in_id_lambda", False)
-        
+        old_return_target = self._return_target
+        self._return_target = None
+        # Inside the closure, captures are owned clones and params are owned
+        # locals: neither is a by-reference parameter any more.
+        old_ref_params = getattr(self, "_ref_params", set())
+        self._ref_params = old_ref_params - captured - local_vars
+
         # Set up for lambda body generation
         self.output_lines = []
         self.indent_level = 0
+        self._closure_depth += 1
         
+        mutated = self._find_mutated_vars(body, local_vars | captured)
+        # Captures are by value: a lambda that assigns to one changes its own
+        # per-call copy (an Fn closure cannot mutate what it captured).
+        for var in sorted(captured & mutated):
+            self.emit(f"let mut {var} = {var}.clone();")
         if params:
             # Explicit params - unpack from args array
             for i, p in enumerate(params):
-                self.emit(f"let {p} = args.get({i}).cloned().unwrap_or(AgoType::Null);")
+                arg = f"args.get({i}).cloned().unwrap_or(AgoType::Null)"
+                mut = "mut " if p in mutated else ""
+                self.emit(f"let {mut}{p} = {conform_expr(arg, conform_target(p))};")
                 self.declared_vars.add(p)
+            if len(params) == 1 and params[0] != "id":
+                # `id` aliases the single parameter (checker allows id, ida, ides...)
+                self.emit(f"#[allow(unused_variables)] let id = {params[0]}.clone();")
+                self.declared_vars.add("id")
             self._in_id_lambda = False
         else:
             # No explicit params - this is an `id` lambda
-            self.emit("let id = args.get(0).cloned().unwrap_or(AgoType::Null);")
+            mut = "mut " if "id" in mutated else ""
+            self.emit(f"let {mut}id = args.get(0).cloned().unwrap_or(AgoType::Null);")
             self.declared_vars.add("id")
             self._in_id_lambda = True
         
@@ -2693,6 +2496,9 @@ class AgoCodeGenerator:
         self.indent_level = old_indent
         self.declared_vars = old_declared
         self._in_id_lambda = old_in_lambda
+        self._return_target = old_return_target
+        self._ref_params = old_ref_params
+        self._closure_depth -= 1
         
         # Build the inline move closure
         # Format: { let cap = cap.clone(); Rc::new(move |args: &[AgoType]| -> AgoType { body }) as AgoLambda }

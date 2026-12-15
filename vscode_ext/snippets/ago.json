@@ -1,0 +1,46 @@
+{
+  "Function": {
+    "prefix": "des",
+    "body": ["des ${1:name}${2:a}(${3:xa}) {", "\t$0", "\tredeo ${4:xa}", "}"],
+    "description": "Function (the name's ending is its return type)"
+  },
+  "Lambda": {
+    "prefix": "lambda",
+    "body": ["des (${1:xa}) { ${0:xa} }"],
+    "description": "Lambda with parameters"
+  },
+  "Id lambda": {
+    "prefix": "desid",
+    "body": ["des { ${0:id} }"],
+    "description": "Lambda with the implicit `id` parameter"
+  },
+  "If": {
+    "prefix": "si",
+    "body": ["si ${1:cond} {", "\t$0", "}"]
+  },
+  "If / else": {
+    "prefix": "sialuid",
+    "body": ["si ${1:cond} {", "\t$2", "} aluid {", "\t$0", "}"]
+  },
+  "For range": {
+    "prefix": "pro",
+    "body": ["pro ${1:ia} in ${2:0}.<${3:n} {", "\t$0", "}"],
+    "description": "for loop over an exclusive range"
+  },
+  "For each": {
+    "prefix": "proin",
+    "body": ["pro ${1:xium} in ${2:luum} {", "\t$0", "}"]
+  },
+  "While": {
+    "prefix": "dum",
+    "body": ["dum ${1:cond} {", "\t$0", "}"]
+  },
+  "Print": {
+    "prefix": "dici",
+    "body": ["dici(${1:\"$2\"})"]
+  },
+  "Struct": {
+    "prefix": "struct",
+    "body": ["${1:rem}u := {", "\t\"${2:namees}\": ${3:\"\"},", "\t\"${4:agea}\": ${5:0}", "}"]
+  }
+}

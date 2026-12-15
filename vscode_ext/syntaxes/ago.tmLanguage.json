@@ -20,6 +20,9 @@
     },
     {
       "include": "#entities"
+    },
+    {
+      "include": "#variables"
     }
   ],
   "repository": {
@@ -113,8 +116,35 @@
     "entities": {
       "patterns": [
         {
+          "match": "\\b(des)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.ago"
+            },
+            "2": {
+              "name": "entity.name.function.definition.ago"
+            }
+          }
+        },
+        {
           "name": "entity.name.function.ago",
           "match": "([A-Za-z_][A-Za-z_0-9]*)(?=\\s*\\()"
+        }
+      ]
+    },
+    "variables": {
+      "patterns": [
+        {
+          "name": "variable.other.list.ago",
+          "match": "\\b[A-Za-z_][A-Za-z_0-9]*(?:aem|arum|erum|uum|as)\\b"
+        },
+        {
+          "name": "variable.other.function.ago",
+          "match": "\\b[A-Za-z_][A-Za-z_0-9]*o\\b"
+        },
+        {
+          "name": "variable.other.struct.ago",
+          "match": "\\b[A-Za-z_][A-Za-z_0-9]*u\\b"
         }
       ]
     }
