@@ -145,6 +145,41 @@ ENDING_TO_RUST_TARGET = {
 }
 
 
+
+def _split_top_args(text: str):
+    """Split a call's argument text on top-level commas (quotes respected)."""
+    parts, depth, start, i, n = [], 0, 0, 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif c == "," and depth == 0:
+            parts.append(text[start:i].strip())
+            start = i + 1
+        i += 1
+    if depth != 0:
+        return None
+    parts.append(text[start:].strip())
+    return parts
+
+
+def _range_literal(expr: str):
+    """If expr is exactly `slice(&a, &b)` / `sliceto(&a, &b)`, return (a, b, inclusive)."""
+    for name, inclusive in (("sliceto(", False), ("slice(", True)):
+        if expr.startswith(name) and expr.endswith(")"):
+            args = _split_top_args(expr[len(name):-1])
+            if args and len(args) == 2 and all(a.startswith("&") for a in args):
+                return args[0][1:], args[1][1:], inclusive
+    return None
+
 class AgoCodeGenerator:
     """
     Generates Rust code from an Ago AST.
@@ -608,7 +643,7 @@ class AgoCodeGenerator:
         self.emit_raw("    slice, sliceto, contains, elvis,")
         self.emit_raw("    unary_minus, unary_plus,")
         self.emit_raw("    get, set, inseri, removium, validate_list_type, into_iter,")
-        self.emit_raw("    get_field, set_field, put, validate_list, add_assign, OutputGuard, idiv, imod,")
+        self.emit_raw("    get_field, set_field, put, validate_list, add_assign, OutputGuard, idiv, imod, int_range,")
         self.emit_raw("    dici, apertu, species, exei, aequalam, scribi, audies")
         self.emit_raw("};")
         self.emit_raw("use std::collections::HashMap;")
@@ -1350,8 +1385,18 @@ class AgoCodeGenerator:
                     shadowed_vars.append(existing_var)
                     self.declared_vars.discard(existing_var)
 
-        self.emit(f"for {iterator} in into_iter(&{iterable_expr}) {{")
-        self.indent_level += 1
+        bounds = _range_literal(iterable_expr)
+        if bounds is not None:
+            # Range literal: iterate native i128 so rustc can see the
+            # iterator is always an Int (lets fast paths fold their checks).
+            lo, hi, inclusive = bounds
+            native = f"__it_{iterator}"
+            self.emit(f"for {native} in int_range(&{lo}, &{hi}, {'true' if inclusive else 'false'}) {{")
+            self.indent_level += 1
+            self.emit(f"let {iterator} = AgoType::Int({native});")
+        else:
+            self.emit(f"for {iterator} in into_iter(&{iterable_expr}) {{")
+            self.indent_level += 1
         self.declared_vars.add(iterator)
         
         # Track this as a loop iterator (needs cloning when passed to lambdas)

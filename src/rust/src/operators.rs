@@ -77,6 +77,27 @@ pub fn sliceto(left: &AgoType, right: &AgoType) -> AgoType {
     }
 }
 
+/// Native bounds for `pro x in a..b` / `pro x in a.<b` loops over a range
+/// literal. Same error as `slice`/`sliceto` for non-integers.
+#[inline]
+pub fn int_range(left: &AgoType, right: &AgoType, inclusive: bool) -> std::ops::RangeInclusive<i128> {
+    match (left, right) {
+        (AgoType::Int(start), AgoType::Int(end)) => {
+            if inclusive {
+                *start..=*end
+            } else if *end == i128::MIN {
+                1..=0
+            } else {
+                *start..=(*end - 1)
+            }
+        }
+        _ => panic!(
+            "Range operators can only be used with integers, but got {:?} and {:?}",
+            left, right
+        ),
+    }
+}
+
 /// Implements the '+' operator.
 /// Handles numeric addition, string concatenation, and list concatenation.
 #[inline]
