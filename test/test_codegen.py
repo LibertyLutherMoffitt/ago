@@ -1491,3 +1491,41 @@ si xa == inanis { dici("not found") } aluid { dici("found") }
         """invena works with string lists."""
         output = compile_and_run('["a", "b", "c"].invena("b").es().dici()', include_prelude=True)
         assert output.strip() == "1"
+
+
+class TestValueSemanticsWithMoves:
+    """Mutated parameters are passed by value and `x = f(x)` moves x;
+    callers must still never observe a callee's mutation."""
+
+    def test_callee_mutation_not_visible(self):
+        src = """
+des mutuum(luum) {
+    luum[0] = 99
+    redeo luum
+}
+aaem := [1, 2, 3]
+baem := mutuum(aaem)
+xa := aaem[0]
+ya := baem[0]
+dici(xes)
+dici(yes)
+aaem = mutuum(aaem)
+xa = aaem[0]
+dici(xes)
+"""
+        assert compile_and_run(src).split() == ["1", "99", "99"]
+
+    def test_move_only_when_single_use(self):
+        src = """
+des joinuum(auum, buum) {
+    auum.inseri(0, buum[0])
+    redeo auum
+}
+luum := [1, 2]
+luum = joinuum(luum, luum)
+na := luum[0]
+ma := luum[1]
+dici(nes)
+dici(mes)
+"""
+        assert compile_and_run(src).split() == ["1", "1"]

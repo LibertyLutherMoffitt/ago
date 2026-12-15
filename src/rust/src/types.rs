@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 // This enum is the heart of the stdlib. Every variable, parameter, and
 // return value in the transpiled Ago code will be of this type.
-#[derive(Debug, Clone, PartialEq)] // Add derive for common traits for easier debugging and testing
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum AgoType {
     Int(i128), // Updated to i128 as per clarification
     Float(f64),
@@ -16,6 +16,7 @@ pub enum AgoType {
     Struct(HashMap<String, AgoType>),
     ListAny(Vec<AgoType>), // For lists of mixed types
     Range(AgoRange),
+    #[default]
     Null, // Representing Ago's 'inanis'
 }
 
