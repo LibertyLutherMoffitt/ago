@@ -38,7 +38,8 @@ def test_no_hoisting_with_division():
 
 def test_condition():
     out = fast_cond("and(&less_than(&xa, &ya), &not(&greater_than(&xa, &AgoType::Int(0))))")
-    assert "((*__f0) < (*__f1)) && (!((*__f0) > (0i128)))" in out
+    # & not &&: and() evaluates both operands, so must the fast path
+    assert "((*__f0) < (*__f1)) & (!((*__f0) > (0i128)))" in out
     assert fast_cond("flagam") == "matches!(flagam, AgoType::Bool(true))"
 
 
@@ -81,3 +82,12 @@ def test_native_leaves_need_no_guard():
     assert fast_cond("less_equal(&AgoType::Int(__n_pa), &AgoType::Int(__n_na))") == "(__n_pa <= __n_na)"
     out = fast_value("add(&AgoType::Int(__n_pa), &ya)")
     assert out.startswith("(match (&ya, )")  # only the AgoType leaf is guarded
+
+
+def test_float_trees_follow_runtime_promotion():
+    from src.AgoFastPath import native_num
+    e = "add(&AgoType::Int(__n_ia), &AgoType::Float(0.5))"
+    assert native_num(e, "f") == "((__n_ia as f64) + (0.5f64))"
+    assert native_num(e, "i") == "(((__n_ia as f64) + (0.5f64)) as i128)"
+    # mixed Int/Float equality is false in the runtime: leave it to the runtime
+    assert fast_cond("aequalam(&AgoType::Int(__n_ia), &AgoType::Float(__nf_xae))").startswith("matches!")

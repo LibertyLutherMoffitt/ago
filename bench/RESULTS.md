@@ -28,32 +28,50 @@ commit; side B is this branch, measured before the native range-loop change.
 
 ## Against hand-written Python and Rust (current branch)
 
-Measured with `python3 bench/native/compare.py -n 5`. The Python and Rust versions
+Measured with `python3 bench/native/compare.py -n 7`. The Python and Rust versions
 in `bench/native/` implement the same algorithms, and their output is checked
-against Ago's.
+against Ago's. This run was on a busier machine than the earlier tables (CPython
+itself was about 1.3× slower), so the ratios are the figures to compare.
 
 | program | Ago | CPython | Rust | Ago vs Python | Ago vs Rust |
 |---|---|---|---|---|---|
-| fib     | 16.7 ms | 82.6 ms | 3.3 ms | 5.0× faster | 5.0× slower |
-| loops   | 48.5 ms | 543.9 ms | 7.4 ms | 11.2× faster | 6.5× slower |
-| sieve   | 118.8 ms | 388.4 ms | 7.1 ms | 3.3× faster | 16.7× slower |
-| sort    | 11.0 ms | 35.0 ms | 5.1 ms | 3.2× faster | 2.2× slower |
-| strings | 26.1 ms | 311.4 ms | 16.5 ms | 11.9× faster | 1.6× slower |
-| structs | 52.1 ms | 92.7 ms | 55.9 ms | 1.8× faster | **on par** |
+| fib     | 20.6 ms | 91.3 ms | 4.1 ms | 4.4× faster | 5.1× slower |
+| loops   | 29.8 ms | 687.9 ms | 9.8 ms | 23× faster | 3.1× slower |
+| mandel  | 11.7 ms | 669.2 ms | 10.7 ms | 57× faster | **on par** |
+| sieve   | 140.1 ms | 598.1 ms | 8.3 ms | 4.3× faster | 17× slower |
+| sort    | 13.9 ms | 43.9 ms | 5.8 ms | 3.2× faster | 2.4× slower |
+| strings | 33.4 ms | 471.3 ms | 20.8 ms | 14× faster | 1.6× slower |
+| structs | 60.3 ms | 113.1 ms | 67.3 ms | 1.9× faster | **on par** |
+
+### Native typed locals
+
+A local named with `-a`, `-ae` or `-am` whose every assignment is arithmetic or
+logic over literals and other native locals can never hold `inanis`, so it is
+stored as a plain `i128`, `f64` or `bool`. Range-loop variables are native too,
+and list indexing with a native index skips building an `AgoType` for it.
+Generation is optimistic and then checked: if a native local still appears under
+its plain name anywhere in the output, the generator does not cover that use, so
+the name falls back to `AgoType` and the function is generated again.
+
+Interleaved best-of-15, `AGO_NO_NATIVE=1` against the default:
+
+| program | native off | native on | speedup |
+|---|---|---|---|
+| mandel | 183.3 ms | 11.0 ms | **16.7×** |
+| loops  | 52.1 ms | 26.9 ms | 1.9× |
+| sieve  | 184.9 ms | 102.4 ms | 1.8× |
+| fib    | 21.5 ms | 21.5 ms | 1.0× (its hot value is a parameter, which can be `inanis`) |
 
 ### Where the remaining gap to Rust comes from
 
-- **`AgoType::Int` is an i128.** That makes every value 32 bytes and every return
-  an out-pointer, and i128 `/` and `%` are library calls (they now try an i64
-  fast path first).
+- **Parameters and return values are still `AgoType`**, because they can carry
+  `inanis`. This is fib's whole cost. Specialising functions whose arguments are
+  known to be native, with a checked fallback, is the next step.
+- **`AgoType::Int` is an i128**, so every dynamic value is 32 bytes, and i128 `/`
+  and `%` are library calls (they try an i64 fast path first).
 - **Lists are `ListAny`.** The sieve's 2M booleans take 64 MB, against Rust's
   2 MB of `bool`. Converting literals to `BoolList` and similar types would change
   equality semantics (`ListAny` ≠ `BoolList`), so it was left alone.
-- **No static typing in codegen yet.** Type is fixed by name ending (`-a` is an
-  int), and values are now converted on the way into typed names, so the
-  remaining step is to emit native `i128`/`f64`/`bool` locals for those names.
-  A hand-edited `loops` run with native locals takes 11 ms (against 48 ms now
-  and 7.4 ms in Rust).
 
 ### Cost of converting values into typed names
 
@@ -84,3 +102,13 @@ call had cost the sieve 30%, so list literals skip it.
   programs. Dead-code removal kept all of them byte-identical.
 - `test/test_fastpath.py` covers the guarded native fast paths: rewriting,
   constant folding, evaluation order of hoisted calls, and runtime semantics.
+- `bench/ab_native.py` runs every corpus program and benchmark with native
+  locals on and off. Of 330 programs, 121 generate different Rust, and all of
+  them behave identically (stdout, exit status, panic message).
+- `bench/fuzz_native.py` generates random int/float/bool programs (arithmetic,
+  comparisons, `et`/`vel`/`non`, loops, branches, sometimes division by a
+  variable that can be zero). 300 programs across two seeds (120 + 180) behaved
+  identically with native locals on and off, including the roughly 25% that
+  panic on division by zero.
+  It also found a pre-existing bug: `x et flagam` moved `flagam`, which failed
+  to compile inside loops. That is fixed.

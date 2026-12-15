@@ -41,17 +41,24 @@ _CMP = {
     "greater_than": ">",
     "greater_equal": ">=",
 }
-_BOOL = {"and": "&&", "or": "||"}
+# Non-short-circuit, like the runtime's and()/or() calls (both operands are
+# evaluated there, so a panic on the right-hand side must still happen).
+_BOOL = {"and": "&", "or": "|"}
+_FLOAT_OP = {"add": "+", "subtract": "-", "multiply": "*", "divide": "/", "modulo": "%"}
 
 I128_MIN = -(2**127)
 I128_MAX = 2**127 - 1
 
 _INT_LIT = re.compile(r"\s*AgoType::Int\((-?[0-9]+)\)")
-# A native i128 local (see AgoCodeGenerator: `-a` locals live in `__n_<name>`)
-_NAT = re.compile(r"\s*AgoType::Int\((__n_[A-Za-z_0-9]+)\)")
+# Native typed locals (see AgoCodeGenerator): `-a` locals live in an i128
+# `__n_<name>`, `-ae` in an f64 `__nf_<name>`, `-am` in a bool `__nb_<name>`.
+_NAT = re.compile(r"\s*AgoType::(Int|Float|Bool)\((__n[fb]?_[A-Za-z_0-9]+)\)")
+_NAT_PREFIX = {"Int": "__n_", "Float": "__nf_", "Bool": "__nb_"}
+_FLOAT_LIT = re.compile(r"\s*AgoType::Float\((-?[0-9][0-9.]*(?:[eE][-+]?[0-9]+)?)\)")
+_BOOL_LIT = re.compile(r"\s*AgoType::Bool\((true|false)\)")
 _IDENT = re.compile(r"\s*([A-Za-z_][A-Za-z_0-9]*)")
 _CLONE = re.compile(r"\.clone\(\)")
-_KNOWN = set(_ARITH) | set(_CMP) | set(_BOOL) | {"unary_minus", "not"}
+_KNOWN = set(_ARITH) | set(_CMP) | set(_BOOL) | {"unary_minus", "not", "aequalam"}
 
 Node = Union[tuple, None]
 
@@ -100,10 +107,23 @@ class _Parse:
         if m:
             self.i = m.end()
             return ("int", int(m.group(1)))
-        m = _NAT.match(s, self.i)
+        m = _FLOAT_LIT.match(s, self.i)
         if m:
             self.i = m.end()
-            return ("nat", m.group(1))
+            return ("float", m.group(1))
+        m = _BOOL_LIT.match(s, self.i)
+        if m:
+            self.i = m.end()
+            return ("bool", m.group(1))
+        m = _NAT.match(s, self.i)
+        if m:
+            kind, name = m.group(1), m.group(2)
+            if not name.startswith(_NAT_PREFIX[kind]) or (
+                kind == "Int" and name.startswith(("__nf_", "__nb_"))
+            ):
+                return None
+            self.i = m.end()
+            return ("nat", name)
         m = _IDENT.match(s, self.i)
         if not m:
             return None
@@ -155,33 +175,72 @@ def _parse(expr: str) -> Node:
 
 
 def _has_nat(node) -> bool:
-    if node[0] == "nat":
+    if node[0] in ("nat", "float", "bool"):
         return True
     return node[0] == "call" and any(_has_nat(a) for a in node[2])
 
 
-def _pure_int(node) -> bool:
-    """Arithmetic over literals and native locals only (no runtime tags)."""
-    if node[0] in ("int", "nat"):
+def _pure(node) -> bool:
+    """No AgoType variables or calls: the value needs no runtime check."""
+    if node[0] in ("int", "float", "bool", "nat"):
         return True
-    if node[0] != "call":
-        return False
-    _, op, args = node
-    if op in _ARITH and len(args) == 2 or op == "unary_minus" and len(args) == 1:
-        return all(_pure_int(a) for a in args)
-    return False
+    return node[0] == "call" and node[1] in _KNOWN and all(_pure(a) for a in node[2])
+
+
+def native_num(expr: str, want: str) -> Optional[str]:
+    """Native Rust for `expr` as an i128 (want='i') or f64 (want='f'), if it
+    is arithmetic over literals and native locals, else None.  An Int result
+    for an f64 (or vice versa) is converted like the runtime cast does."""
+    node = _parse(expr)
+    if node is None or not _pure(node):
+        return None
+    if want == "i":
+        folded = _fold(node)
+        if folded is not None:
+            return f"{folded}i128"
+    v = _num(node, {})
+    if v is None:
+        return None
+    if v[0] == want:
+        return v[1]
+    return f"({v[1]} as f64)" if want == "f" else f"({v[1]} as i128)"
 
 
 def native_int(expr: str) -> Optional[str]:
-    """Native i128 Rust for `expr` if it is integer arithmetic over literals
-    and native locals (so it is an Int without any runtime check), else None."""
+    return native_num(expr, "i")
+
+
+def native_bool(expr: str) -> Optional[str]:
+    """Native Rust bool for a pure comparison / logic tree, else None."""
     node = _parse(expr)
-    if node is None or not _pure_int(node):
+    if node is None or not _pure(node):
         return None
-    folded = _fold(node)
-    if folded is not None:
-        return f"{folded}i128"
-    return _int_expr(node, {})
+    return _bool_expr(node, {})
+
+
+def _may_panic(node) -> bool:
+    """Can evaluating this (pure) tree panic?  Only integer / and % can:
+    by zero, or i128::MIN / -1.  Float division and division by a literal
+    other than 0 and -1 cannot."""
+    if node[0] != "call":
+        return False
+    _, op, args = node
+    if any(_may_panic(a) for a in args):
+        return True
+    if op in ("divide", "modulo") and len(args) == 2:
+        a, b = _num(args[0], {}), _num(args[1], {})
+        if a is None or b is None:
+            return True
+        if a[0] == "f" or b[0] == "f":
+            return False
+        d = args[1]
+        return not (d[0] == "int" and d[1] not in (0, -1))
+    return False
+
+
+def may_panic(expr: str) -> bool:
+    node = _parse(expr)
+    return node is None or not _pure(node) or _may_panic(node)
 
 
 def _has_div(node) -> bool:
@@ -200,45 +259,91 @@ def _vars(node, acc: list[str]) -> None:
             _vars(a, acc)
 
 
-def _int_expr(node, names: dict[str, str]) -> Optional[str]:
-    """Native i128 expression for an arithmetic tree, or None."""
+def _nat_type(name: str) -> str:
+    if name.startswith("__nf_"):
+        return "f"
+    if name.startswith("__nb_"):
+        return "b"
+    return "i"
+
+
+def _num(node, names: dict[str, str]) -> Optional[tuple[str, str]]:
+    """(type, native Rust) for a numeric tree; type 'i' (i128) or 'f' (f64).
+
+    Mirrors the runtime's numeric ops: Int op Int stays Int (/ and % via
+    idiv/imod), anything involving a Float is f64 with ints converted.
+    Guarded variables and hoisted calls are Ints (that is what the guard
+    checks).
+    """
     kind = node[0]
     if kind == "int":
-        return f"({node[1]}i128)"
+        return "i", f"({node[1]}i128)"
+    if kind == "float":
+        return "f", f"({node[1]}f64)"
     if kind == "nat":
-        return node[1]
+        t = _nat_type(node[1])
+        return None if t == "b" else (t, node[1])
     if kind in ("var", "opaque"):
-        return f"(*{names[node[1]]})"
+        return "i", f"(*{names[node[1]]})"
+    if kind != "call":
+        return None
     _, op, args = node
     if op in _ARITH and len(args) == 2:
-        a = _int_expr(args[0], names)
-        b = _int_expr(args[1], names)
+        a = _num(args[0], names)
+        b = _num(args[1], names)
         if a is None or b is None:
             return None
-        return _ARITH[op].format(a, b)
+        if a[0] == b[0] == "i":
+            return "i", _ARITH[op].format(a[1], b[1])
+        return "f", f"({_as_f(a)} {_FLOAT_OP[op]} {_as_f(b)})"
     if op == "unary_minus" and len(args) == 1:
-        a = _int_expr(args[0], names)
-        return None if a is None else f"(-{a})"
+        a = _num(args[0], names)
+        return None if a is None else (a[0], f"(-{a[1]})")
     return None
+
+
+def _as_f(v: tuple[str, str]) -> str:
+    return v[1] if v[0] == "f" else f"({v[1]} as f64)"
+
+
+def _int_expr(node, names: dict[str, str]) -> Optional[str]:
+    """Native i128 expression for an integer arithmetic tree, or None."""
+    v = _num(node, names)
+    return v[1] if v is not None and v[0] == "i" else None
 
 
 def _bool_expr(node, names: dict[str, str]) -> Optional[str]:
     """Native bool expression for a comparison / and / or / not tree."""
-    if node[0] != "call":
+    kind = node[0]
+    if kind == "bool":
+        return node[1]
+    if kind == "nat":
+        return node[1] if _nat_type(node[1]) == "b" else None
+    if kind != "call":
         return None
     _, op, args = node
     if op in _CMP and len(args) == 2:
-        a = _int_expr(args[0], names)
-        b = _int_expr(args[1], names)
+        a = _num(args[0], names)
+        b = _num(args[1], names)
         if a is None or b is None:
             return None
-        return f"({a} {_CMP[op]} {b})"
+        if a[0] == b[0] == "i":
+            return f"({a[1]} {_CMP[op]} {b[1]})"
+        return f"({_as_f(a)} {_CMP[op]} {_as_f(b)})"
+    if op == "aequalam" and len(args) == 2:
+        # Derived equality: same variant and equal payload.
+        a = _num(args[0], names)
+        b = _num(args[1], names)
+        if a is not None and b is not None:
+            return f"({a[1]} == {b[1]})" if a[0] == b[0] else None
+        x = _bool_expr(args[0], names)
+        y = _bool_expr(args[1], names)
+        return None if x is None or y is None else f"({x} == {y})"
     if op in _BOOL and len(args) == 2:
         a = _bool_expr(args[0], names)
         b = _bool_expr(args[1], names)
         if a is None or b is None:
             return None
-        # Both sides are pure, so short-circuiting changes nothing.
         return f"({a} {_BOOL[op]} {b})"
     if op == "not" and len(args) == 1:
         a = _bool_expr(args[0], names)
@@ -306,8 +411,15 @@ def _with_temps(node, varlist: list[str]):
 
 def _render(node) -> str:
     """Generic (AgoType) Rust for a node."""
-    if node[0] in ("int", "nat"):
+    if node[0] == "int":
         return f"AgoType::Int({node[1]})"
+    if node[0] == "float":
+        return f"AgoType::Float({node[1]})"
+    if node[0] == "bool":
+        return f"AgoType::Bool({node[1]})"
+    if node[0] == "nat":
+        ctor = {"i": "Int", "f": "Float", "b": "Bool"}[_nat_type(node[1])]
+        return f"AgoType::{ctor}({node[1]})"
     if node[0] in ("var", "opaque"):
         return node[1]
     args = ", ".join("&" + _render(a) for a in node[2])
@@ -357,9 +469,11 @@ def fast_value(expr: str, conv=None) -> str:
         return conv(expr)
     lets, leaves, node, generic = prep
     scrut, pat, names = _guard(leaves)
-    native = _int_expr(node, names)
-    wrap = "AgoType::Int"
-    if native is None:
+    v = _num(node, names)
+    if v is not None:
+        wrap = "AgoType::Int" if v[0] == "i" else "AgoType::Float"
+        native = v[1]
+    else:
         native = _bool_expr(node, names)
         wrap = "AgoType::Bool"
     if native is None:

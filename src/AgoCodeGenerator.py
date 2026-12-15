@@ -9,7 +9,7 @@ import os
 import re
 from typing import Any, Optional
 
-from src.AgoFastPath import fast_cond, fast_value, native_int
+from src.AgoFastPath import fast_cond, fast_value, may_panic, native_bool, native_num
 
 
 def to_dict(node: Any) -> dict:
@@ -183,6 +183,9 @@ _LITERAL_CTOR = {
 }
 
 
+# Native typed locals: TargetType -> (Rust name prefix, Rust type)
+_NATIVE_KINDS = {"Int": ("__n_", "i128"), "Float": ("__nf_", "f64"), "Bool": ("__nb_", "bool")}
+
 # AGO_NO_NATIVE=1 turns native typed locals off (for A/B comparisons).
 _NATIVE_ENABLED = os.environ.get("AGO_NO_NATIVE", "") in ("", "0")
 
@@ -317,9 +320,27 @@ class AgoCodeGenerator:
     def _native_candidate(self, name: str) -> bool:
         return (
             _NATIVE_ENABLED
-            and conform_target(name) == "Int"
+            and conform_target(name) in _NATIVE_KINDS
             and name not in self._native_blocked
         )
+
+    @staticmethod
+    def _native_name(name: str) -> str:
+        return _NATIVE_KINDS[conform_target(name)][0] + name
+
+    def _native_ref(self, name: str) -> str:
+        """The AgoType value of a native local."""
+        return f"AgoType::{conform_target(name)}({self._native_name(name)})"
+
+    @staticmethod
+    def _native_code(expr: str, name: str) -> Optional[str]:
+        """Native Rust for `expr` stored into `name`, if it needs no check."""
+        target = conform_target(name)
+        if target == "Int":
+            return native_num(expr, "i")
+        if target == "Float":
+            return native_num(expr, "f")
+        return native_bool(expr)
 
     def _is_native(self, name: str) -> bool:
         return name in self._natives and name in self.declared_vars
@@ -485,7 +506,7 @@ class AgoCodeGenerator:
         clone_suffix = ".clone()" if need_owned else ""
 
         if self._is_native(name):
-            return f"AgoType::Int(__n_{name})"
+            return self._native_ref(name)
 
         # Direct reference to declared variable
         if name in self.declared_vars:
@@ -514,7 +535,7 @@ class AgoCodeGenerator:
                     target_type = ENDING_TO_TARGET_TYPE.get(suffix)
                     if target_type:
                         base = (
-                            f"AgoType::Int(__n_{declared_var})"
+                            self._native_ref(declared_var)
                             if self._is_native(declared_var)
                             else declared_var
                         )
@@ -1283,7 +1304,7 @@ class AgoCodeGenerator:
         expr = self._generate_expr(value)
         native = None
         if self._native_candidate(var_name):
-            native = native_int(expr)
+            native = self._native_code(expr, var_name)
             if native is None:
                 self._native_failed.add(var_name)
         # Declaration needs an owned value
@@ -1310,7 +1331,8 @@ class AgoCodeGenerator:
             "erum": "string",
         }
         if native is not None:
-            self.emit(f"let mut __n_{var_name}: i128 = {native};")
+            rust_type = _NATIVE_KINDS[conform_target(var_name)][1]
+            self.emit(f"let mut {self._native_name(var_name)}: {rust_type} = {native};")
             self.declared_vars.add(var_name)
             self._natives.add(var_name)
             return
@@ -1334,9 +1356,9 @@ class AgoCodeGenerator:
 
         expr = self._generate_expr(value)
         if not has_index and self._is_native(var_name):
-            native = native_int(expr)
+            native = self._native_code(expr, var_name)
             if native is not None:
-                self.emit(f"__n_{var_name} = {native};")
+                self.emit(f"{self._native_name(var_name)} = {native};")
                 return
             self._native_failed.add(var_name)
         # Reassignment needs an owned value
@@ -1559,7 +1581,7 @@ class AgoCodeGenerator:
             # iterator is always an Int (lets fast paths fold their checks).
             lo, hi, inclusive = bounds
             incl = "true" if inclusive else "false"
-            if self._native_candidate(iterator):
+            if conform_target(iterator) == "Int" and self._native_candidate(iterator):
                 self.emit(f"for __n_{iterator} in int_range(&{lo}, &{hi}, {incl}) {{")
                 self.indent_level += 1
                 self._natives.add(iterator)
@@ -1723,6 +1745,16 @@ class AgoCodeGenerator:
 
         return "AgoType::Null"
 
+    @staticmethod
+    def _native_logic(op: str, left: str, right: str) -> Optional[str]:
+        """`et`/`vel` as and()/or() when both sides are native bools whose
+        evaluation cannot panic: then evaluating the right side unconditionally
+        (as the fast path does) is indistinguishable from short-circuiting."""
+        expr = f"{op}(&{left}, &{right})"
+        if native_bool(expr) is None or may_panic(left) or may_panic(right):
+            return None
+        return expr
+
     def _generate_ternary(self, d: dict) -> str:
         """Generate ternary operator (condition ? true_val : false_val)."""
         condition = self._generate_expr(d.get("condition"))
@@ -1743,12 +1775,22 @@ class AgoCodeGenerator:
             left = self._generate_expr(d.get("left"))
             right = self._generate_expr(d.get("right"))
             # If left is false, return false without evaluating right
+            native = self._native_logic("and", left, right)
+            if native:
+                return native
+            # The branch value is returned by value: a plain variable must be
+            # cloned, or `x et flagam` moves flagam (use-after-move in loops).
+            right = self._ensure_owned(right)
             return f"(if matches!(({left}).as_type(TargetType::Bool), AgoType::Bool(true)) {{ {right} }} else {{ AgoType::Bool(false) }})"
 
         if op == "vel":
             left = self._generate_expr(d.get("left"))
             right = self._generate_expr(d.get("right"))
             # If left is true, return true without evaluating right
+            native = self._native_logic("or", left, right)
+            if native:
+                return native
+            right = self._ensure_owned(right)
             return f"(if matches!(({left}).as_type(TargetType::Bool), AgoType::Bool(true)) {{ AgoType::Bool(true) }} else {{ {right} }})"
 
         left = self._generate_expr(d.get("left"))

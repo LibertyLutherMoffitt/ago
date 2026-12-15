@@ -1671,3 +1671,34 @@ dici(fo(1).es())
 """
         assert "__n_ka" not in rust_of(src)
         assert compile_and_run(src).strip() == "6"
+
+    def test_native_floats(self):
+        src = """
+xae := 1
+yae := xae / 4 + 2.5 * 3
+zae := 7.5 % 2
+nae := 0.0 / 0.0
+dici(xes)
+dici(yes)
+dici(zes)
+dici((nae == nae).es())
+dici((1 == 1.0).es())
+"""
+        rust = rust_of(src)
+        assert "__nf_yae" in rust and "__nf_xae" in rust
+        assert compile_and_run(src).split() == ["1", "7.75", "1.5", "false", "false"]
+
+    def test_native_bools_and_short_circuit(self):
+        src = """
+ka := 0
+okam := ka < 3 et verum
+dici(okes)
+si ka > 0 et 10 / ka > 1 {
+    dici("unreachable")
+}
+si non okam vel ka == 0 {
+    dici("yes")
+}
+"""
+        assert "__nb_okam" in rust_of(src)
+        assert compile_and_run(src).split() == ["true", "yes"]

@@ -1,0 +1,21 @@
+# Mandelbrot membership on a 300x200 grid: float arithmetic + int counters
+counta := 0
+pro pa in 0.<200 {
+    pro qa in 0.<300 {
+        cxae := qa * 3.0 / 300.0 - 2.0
+        cyae := pa * 2.0 / 200.0 - 1.0
+        zxae := 0.0
+        zyae := 0.0
+        ia := 0
+        dum ia < 200 et zxae * zxae + zyae * zyae < 4.0 {
+            tae := zxae * zxae - zyae * zyae + cxae
+            zyae = 2.0 * zxae * zyae + cyae
+            zxae = tae
+            ia = ia + 1
+        }
+        si ia == 200 {
+            counta = counta + 1
+        }
+    }
+}
+dici(countes)

@@ -46,10 +46,9 @@
 
 ## Compiler work these tools would benefit from
 
-- **Typed codegen.** Every way into a typed name now converts (see
-  "Implicit Type Casting" in the README), so `xa` always holds an Int or
-  `inanis`. That makes it possible to emit native `i128`/`f64`/`bool`/`String`
-  locals, with an `Option` where `inanis` can occur. This should give about 4–5×
-  on arithmetic code (see `bench/RESULTS.md`).
+- **Typed codegen, next stage.** `-a`/`-ae`/`-am` locals are now native
+  `i128`/`f64`/`bool` where provable (see `bench/RESULTS.md`). Next: specialise
+  functions whose arguments are known to be native (fib-style recursion), and
+  make `-es` strings native.
 - **Typed list literals.** Use `BoolList` / `IntList` storage with equality
   that ignores the representation.
