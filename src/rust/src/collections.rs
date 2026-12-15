@@ -15,6 +15,34 @@ fn range_bounds(range: &AgoRange, len: usize) -> (usize, usize) {
 /// Gets a value from an indexable AgoType. Panics on error.
 #[inline]
 pub fn get(iter: &AgoType, n: &AgoType) -> AgoType {
+    // Hot path: list[int] (inlined into generated code).
+    if let AgoType::Int(i) = n {
+        if let Ok(idx) = usize::try_from(*i) {
+            match iter {
+                AgoType::ListAny(list) => {
+                    if let Some(v) = list.get(idx) {
+                        return v.clone();
+                    }
+                }
+                AgoType::IntList(list) => {
+                    if let Some(v) = list.get(idx) {
+                        return AgoType::Int(*v);
+                    }
+                }
+                AgoType::BoolList(list) => {
+                    if let Some(v) = list.get(idx) {
+                        return AgoType::Bool(*v);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    get_slow(iter, n)
+}
+
+#[inline(never)]
+fn get_slow(iter: &AgoType, n: &AgoType) -> AgoType {
     match (iter, n) {
         // --- List Access by Index ---
         (AgoType::IntList(list), AgoType::Int(index)) => {

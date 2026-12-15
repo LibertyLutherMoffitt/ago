@@ -46,6 +46,7 @@ macro_rules! comparison_op {
 }
 
 /// Implements the '..' operator for inclusive ranges.
+#[inline]
 pub fn slice(left: &AgoType, right: &AgoType) -> AgoType {
     match (left, right) {
         (AgoType::Int(start), AgoType::Int(end)) => AgoType::range(AgoRange {
@@ -61,6 +62,7 @@ pub fn slice(left: &AgoType, right: &AgoType) -> AgoType {
 }
 
 /// Implements the '.<' operator for exclusive ranges.
+#[inline]
 pub fn sliceto(left: &AgoType, right: &AgoType) -> AgoType {
     match (left, right) {
         (AgoType::Int(start), AgoType::Int(end)) => AgoType::range(AgoRange {
@@ -77,7 +79,16 @@ pub fn sliceto(left: &AgoType, right: &AgoType) -> AgoType {
 
 /// Implements the '+' operator.
 /// Handles numeric addition, string concatenation, and list concatenation.
+#[inline]
 pub fn add(left: &AgoType, right: &AgoType) -> AgoType {
+    if let (AgoType::Int(a), AgoType::Int(b)) = (left, right) {
+        return AgoType::Int(a + b);
+    }
+    add_slow(left, right)
+}
+
+#[inline(never)]
+fn add_slow(left: &AgoType, right: &AgoType) -> AgoType {
     match (left, right) {
         // Numeric
         (AgoType::Float(a), AgoType::Float(b)) => AgoType::Float(a + b),
@@ -182,6 +193,7 @@ bitwise_op!(bitwise_or, |);
 bitwise_op!(bitwise_xor, ^);
 
 /// Implements the logical 'and' operator. Panics if inputs are not booleans.
+#[inline]
 pub fn and(left: &AgoType, right: &AgoType) -> AgoType {
     match (left, right) {
         (AgoType::Bool(a), AgoType::Bool(b)) => AgoType::Bool(*a && *b),
@@ -190,6 +202,7 @@ pub fn and(left: &AgoType, right: &AgoType) -> AgoType {
 }
 
 /// Implements the logical 'or' operator. Panics if inputs are not booleans.
+#[inline]
 pub fn or(left: &AgoType, right: &AgoType) -> AgoType {
     match (left, right) {
         (AgoType::Bool(a), AgoType::Bool(b)) => AgoType::Bool(*a || *b),
@@ -198,6 +211,7 @@ pub fn or(left: &AgoType, right: &AgoType) -> AgoType {
 }
 
 /// Implements the unary 'not' operator.
+#[inline]
 pub fn not(val: &AgoType) -> AgoType {
     match val {
         AgoType::Bool(a) => AgoType::Bool(!a),
@@ -206,6 +220,7 @@ pub fn not(val: &AgoType) -> AgoType {
 }
 
 /// Implements the unary '-' operator.
+#[inline]
 pub fn unary_minus(val: &AgoType) -> AgoType {
     match val {
         AgoType::Int(a) => AgoType::Int(-a),
@@ -215,6 +230,7 @@ pub fn unary_minus(val: &AgoType) -> AgoType {
 }
 
 /// Implements the unary '+' operator (generally a no-op).
+#[inline]
 pub fn unary_plus(val: &AgoType) -> AgoType {
     match val {
         AgoType::Int(_) | AgoType::Float(_) => val.clone(),
