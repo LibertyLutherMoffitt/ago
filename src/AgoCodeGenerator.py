@@ -5,10 +5,11 @@ This module walks the AST produced by the parser and generates
 equivalent Rust code using the ago_stdlib runtime library.
 """
 
+import os
 import re
 from typing import Any, Optional
 
-from src.AgoFastPath import fast_cond, fast_value
+from src.AgoFastPath import fast_cond, fast_value, native_int
 
 
 def to_dict(node: Any) -> dict:
@@ -88,6 +89,9 @@ MUTATING_STDLIB_FUNCTIONS = {
 
 
 _STR_KEY = re.compile(r'^AgoType::String\(("(?:[^"\\]|\\.)*")\.to_string\(\)\)$')
+_INT_IDX = r"&AgoType::Int\((__n_[A-Za-z_0-9]+|-?[0-9]+)\)"
+_GET_INT_IDX = re.compile(r"\bget\(&([A-Za-z_][A-Za-z_0-9]*), " + _INT_IDX + r"\)")
+_PUT_INT_IDX = re.compile(r"\bput\(&mut ([A-Za-z_][A-Za-z_0-9]*), " + _INT_IDX + ", ")
 _GET_STR_KEY = re.compile(
     r'\bget\(&([A-Za-z_][A-Za-z_0-9]*), &AgoType::String\(("(?:[^"\\]|\\.)*")\.to_string\(\)\)\)'
 )
@@ -179,6 +183,9 @@ _LITERAL_CTOR = {
 }
 
 
+# AGO_NO_NATIVE=1 turns native typed locals off (for A/B comparisons).
+_NATIVE_ENABLED = os.environ.get("AGO_NO_NATIVE", "") in ("", "0")
+
 _LIST_TARGETS = {"IntList", "FloatList", "BoolList", "StringList", "ListAny"}
 
 
@@ -265,6 +272,57 @@ class AgoCodeGenerator:
         self._closure_depth = 0
         self._for_depth = 0
         self._in_function = False
+        # Native typed locals (see _with_native_locals): `-a` names stored as
+        # an i128 in `__n_<name>` in the function being generated.
+        self._natives: set[str] = set()
+        self._native_blocked: set[str] = set()
+        self._native_failed: set[str] = set()
+
+    # -- native typed locals -------------------------------------------------
+    #
+    # An `-a` local always holds an Int or inanis (values are converted on
+    # the way in).  When every assignment to it is integer arithmetic over
+    # literals and other native locals, it can never be inanis, so it is
+    # stored as a plain i128.  Reads materialise `AgoType::Int(__n_x)`, which
+    # the rest of the generator handles like any other value, and which the
+    # fast path turns back into native arithmetic.
+    #
+    # Code is generated optimistically, then checked: a native local that
+    # appears under its plain name anywhere in the output is used in a way
+    # this scheme does not cover, so it is blocked and the function is
+    # generated again.  A miss costs speed, never behaviour.
+
+    _STRING_LIT = re.compile(r'"(?:[^"\\]|\\.)*"')
+
+    def _with_native_locals(self, gen) -> None:
+        start = len(self.output_lines)
+        saved = (self.declared_vars.copy(), self.temp_counter, self.indent_level)
+        outer = (self._natives, self._native_blocked, self._native_failed)
+        blocked: set[str] = set()
+        while True:
+            self._natives, self._native_blocked, self._native_failed = set(), blocked, set()
+            gen()
+            bad = self._native_failed & self._natives
+            if self._natives:
+                text = self._STRING_LIT.sub('""', "\n".join(self.output_lines[start:]))
+                bad |= {n for n in self._natives if re.search(rf"\b{re.escape(n)}\b", text)}
+            if not bad:
+                break
+            blocked = blocked | bad
+            del self.output_lines[start:]
+            self.declared_vars = saved[0].copy()
+            self.temp_counter, self.indent_level = saved[1], saved[2]
+        self._natives, self._native_blocked, self._native_failed = outer
+
+    def _native_candidate(self, name: str) -> bool:
+        return (
+            _NATIVE_ENABLED
+            and conform_target(name) == "Int"
+            and name not in self._native_blocked
+        )
+
+    def _is_native(self, name: str) -> bool:
+        return name in self._natives and name in self.declared_vars
 
     def _optimize_cast_chain(self, result: str, new_target: str) -> str:
         """
@@ -425,7 +483,10 @@ class AgoCodeGenerator:
         Note: as_type() takes &self, so we don't need to clone before casting.
         """
         clone_suffix = ".clone()" if need_owned else ""
-        
+
+        if self._is_native(name):
+            return f"AgoType::Int(__n_{name})"
+
         # Direct reference to declared variable
         if name in self.declared_vars:
             return f"{name}{clone_suffix}"
@@ -452,8 +513,13 @@ class AgoCodeGenerator:
                     # Found a base variable - generate cast
                     target_type = ENDING_TO_TARGET_TYPE.get(suffix)
                     if target_type:
+                        base = (
+                            f"AgoType::Int(__n_{declared_var})"
+                            if self._is_native(declared_var)
+                            else declared_var
+                        )
                         # as_type takes &self and returns owned AgoType
-                        return f"{declared_var}.as_type(TargetType::{target_type})"
+                        return f"{base}.as_type(TargetType::{target_type})"
 
         # Fall back to direct reference (may be undefined, will error at Rust compile)
         return f"{name}{clone_suffix}"
@@ -487,7 +553,7 @@ class AgoCodeGenerator:
         self.emit("let _ago_out = OutputGuard;")
 
         # Process the AST
-        self._process_principio(ast)
+        self._with_native_locals(lambda: self._process_principio(ast))
 
         self.indent_level -= 1
         self.emit_raw("}")
@@ -495,7 +561,10 @@ class AgoCodeGenerator:
         self._tree_shake()
         code = "\n".join(self.output_lines)
         # s["key"] on a plain variable: look the key up without allocating it
-        return _GET_STR_KEY.sub(r"get_field(&\1, \2)", code)
+        code = _GET_STR_KEY.sub(r"get_field(&\1, \2)", code)
+        # list[i] with a native local or literal index: no AgoType for i
+        code = _GET_INT_IDX.sub(r"get_at(&\1, \2)", code)
+        return _PUT_INT_IDX.sub(r"put_at(&mut \1, \2, ", code)
 
     def _tree_shake(self) -> None:
         """Drop functions that are never referenced from main.
@@ -702,7 +771,7 @@ class AgoCodeGenerator:
         self.emit_raw("    unary_minus, unary_plus,")
         self.emit_raw("    get, set, inseri, removium, validate_list_type, into_iter,")
         self.emit_raw("    get_field, set_field, put, validate_list, add_assign, OutputGuard, idiv, imod, int_range,")
-        self.emit_raw("    conform, fits, add_assign_as,")
+        self.emit_raw("    conform, fits, add_assign_as, get_at, put_at,")
         self.emit_raw("    dici, apertu, species, exei, aequalam, scribi, audies")
         self.emit_raw("};")
         self.emit_raw("use std::collections::HashMap;")
@@ -749,7 +818,7 @@ class AgoCodeGenerator:
         # Method declaration: has name, params, body
         if "name" in d and "body" in d and "params" in d:
             start = len(self.output_lines)
-            self._generate_function(ast)
+            self._with_native_locals(lambda: self._generate_function(ast))
             self.function_spans.append(
                 (str(d["name"]), start, len(self.output_lines))
             )
@@ -1212,6 +1281,11 @@ class AgoCodeGenerator:
         # First, generate the RHS expression (before removing old variables with same stem)
         # This allows `xarum := xarum` to work - RHS refers to existing `xas` variable
         expr = self._generate_expr(value)
+        native = None
+        if self._native_candidate(var_name):
+            native = native_int(expr)
+            if native is None:
+                self._native_failed.add(var_name)
         # Declaration needs an owned value
         expr = self._ensure_owned(expr)
 
@@ -1235,6 +1309,12 @@ class AgoCodeGenerator:
             "as": "bool",
             "erum": "string",
         }
+        if native is not None:
+            self.emit(f"let mut __n_{var_name}: i128 = {native};")
+            self.declared_vars.add(var_name)
+            self._natives.add(var_name)
+            return
+
         if new_suffix in list_elem_types:
             elem_type = list_elem_types[new_suffix]
             expr = f'validate_list({self._ensure_owned(expr)}, "{elem_type}")'
@@ -1253,6 +1333,12 @@ class AgoCodeGenerator:
         has_index = index and isinstance(index, (list, tuple)) and len(index) > 0
 
         expr = self._generate_expr(value)
+        if not has_index and self._is_native(var_name):
+            native = native_int(expr)
+            if native is not None:
+                self.emit(f"__n_{var_name} = {native};")
+                return
+            self._native_failed.add(var_name)
         # Reassignment needs an owned value
         expr = self._ensure_owned(expr)
 
@@ -1472,10 +1558,16 @@ class AgoCodeGenerator:
             # Range literal: iterate native i128 so rustc can see the
             # iterator is always an Int (lets fast paths fold their checks).
             lo, hi, inclusive = bounds
-            native = f"__it_{iterator}"
-            self.emit(f"for {native} in int_range(&{lo}, &{hi}, {'true' if inclusive else 'false'}) {{")
-            self.indent_level += 1
-            self.emit(f"let {iterator} = AgoType::Int({native});")
+            incl = "true" if inclusive else "false"
+            if self._native_candidate(iterator):
+                self.emit(f"for __n_{iterator} in int_range(&{lo}, &{hi}, {incl}) {{")
+                self.indent_level += 1
+                self._natives.add(iterator)
+            else:
+                native = f"__it_{iterator}"
+                self.emit(f"for {native} in int_range(&{lo}, &{hi}, {incl}) {{")
+                self.indent_level += 1
+                self.emit(f"let {iterator} = AgoType::Int({native});")
         else:
             self.emit(f"for {iterator} in into_iter(&{iterable_expr}) {{")
             self.indent_level += 1

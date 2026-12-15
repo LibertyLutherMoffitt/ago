@@ -389,6 +389,56 @@ pub fn set_field(coll: &mut AgoType, key: &str, value: AgoType) {
     }
 }
 
+/// `coll[i]` for a native integer index (no AgoType built for the index).
+#[inline]
+pub fn get_at(coll: &AgoType, i: i128) -> AgoType {
+    if let Ok(idx) = usize::try_from(i) {
+        match coll {
+            AgoType::ListAny(list) => {
+                if let Some(v) = list.get(idx) {
+                    return v.clone();
+                }
+            }
+            AgoType::IntList(list) => {
+                if let Some(v) = list.get(idx) {
+                    return AgoType::Int(*v);
+                }
+            }
+            AgoType::BoolList(list) => {
+                if let Some(v) = list.get(idx) {
+                    return AgoType::Bool(*v);
+                }
+            }
+            _ => {}
+        }
+    }
+    get_at_slow(coll, i)
+}
+
+#[cold]
+#[inline(never)]
+fn get_at_slow(coll: &AgoType, i: i128) -> AgoType {
+    get_slow(coll, &AgoType::Int(i))
+}
+
+/// `coll[i] = value` for a native integer index.
+#[inline]
+pub fn put_at(coll: &mut AgoType, i: i128, value: AgoType) {
+    if let (AgoType::ListAny(list), Ok(idx)) = (&mut *coll, usize::try_from(i)) {
+        if let Some(elem) = list.get_mut(idx) {
+            *elem = value;
+            return;
+        }
+    }
+    put_at_slow(coll, i, value)
+}
+
+#[cold]
+#[inline(never)]
+fn put_at_slow(coll: &mut AgoType, i: i128, value: AgoType) {
+    put(coll, &AgoType::Int(i), value)
+}
+
 /// `coll[n] = value` with `value` moved in (no clone of the element).
 #[inline]
 pub fn put(coll: &mut AgoType, n: &AgoType, value: AgoType) {

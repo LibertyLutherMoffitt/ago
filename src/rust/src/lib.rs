@@ -7,7 +7,7 @@ pub mod types;
 
 // Re-export everything for easy importing
 pub use collections::{
-    get, get_field, inseri, put, removium, set, set_field, validate_list, validate_list_type,
+    get, get_field, get_at, put_at, inseri, put, removium, set, set_field, validate_list, validate_list_type,
 };
 pub use functions::{
     aequalam, apertu, audies, dici, exei, flush_stdout, scribi, species, OutputGuard,

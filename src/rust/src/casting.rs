@@ -109,8 +109,12 @@ impl AgoType {
 
             // --- Struct to String ---
             (AgoType::Struct(val), TargetType::String) => {
+                // Sorted by key: HashMap order is randomised per run, and
+                // printing a struct must not change from run to run.
+                let mut entries: Vec<(&String, &AgoType)> = val.iter().collect();
+                entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
                 let mut parts = Vec::new();
-                for (key, value) in val.iter() {
+                for (key, value) in entries {
                     if let AgoType::String(s) = value.as_type(TargetType::String) {
                         parts.push(format!("{}: {}", key, s));
                     } else {
@@ -488,7 +492,8 @@ impl AgoType {
 
             // --- Struct to StringList (keys) ---
             (AgoType::Struct(val), TargetType::StringList) => {
-                let keys: Vec<String> = val.keys().cloned().collect();
+                let mut keys: Vec<String> = val.keys().cloned().collect();
+                keys.sort_unstable();
                 AgoType::StringList(keys)
             }
 

@@ -26,6 +26,14 @@ CARGO_TARGET = (
 CARGO_ENV = {**os.environ, "CARGO_TARGET_DIR": str(CARGO_TARGET)}
 
 
+def rust_of(ago_source: str) -> str:
+    """Generated Rust for a program (no prelude)."""
+    semantics = AgoSemanticChecker()
+    ast = AgoParser().parse(ago_source + "\n", semantics=semantics)
+    assert not semantics.errors, semantics.errors
+    return generate(ast)
+
+
 def compile_and_run(ago_source: str, include_prelude: bool = False) -> str:
     """Compile Ago source to Rust and run it, returning stdout.
     
@@ -1606,3 +1614,60 @@ wa := wium
 dici("b")
 """)
         assert out.strip() == "a"
+
+
+class TestNativeTypedLocals:
+    """`-a` locals assigned only integer arithmetic are stored as i128."""
+
+    def test_arithmetic_and_loops(self):
+        src = """
+suma := 0
+pro ia in 0.<10 {
+    suma = suma + ia * ia % 7 - 1
+}
+qa := suma / 3
+ra := -suma % 4
+dici(sumes)
+dici(qes)
+dici(res)
+"""
+        assert "__n_suma" in rust_of(src)
+        # same values as with AGO_NO_NATIVE=1 (truncating / and %)
+        assert compile_and_run(src).split() == ["9", "3", "-1"]
+
+    def test_index_and_casts(self):
+        src = """
+luum := [10, 20, 30]
+ka := 1
+xium := luum[ka]
+dici(xes)
+dici(kes + "!")
+kae := 2.5
+"""
+        assert "__n_ka" in rust_of(src)
+        assert compile_and_run(src).split() == ["20", "1!"]
+
+    def test_falls_back_when_value_may_not_be_int(self):
+        src = """
+des fium() {
+    redeo inanis
+}
+na := fium()
+dici((na == inanis).es())
+bium := 2.9
+ma := 1
+ma = bium
+dici(mes)
+"""
+        rust = rust_of(src)
+        assert "__n_na" not in rust and "__n_ma" not in rust
+        assert compile_and_run(src).split() == ["true", "2"]
+
+    def test_falls_back_when_captured_by_lambda(self):
+        src = """
+ka := 5
+fo := des (xa) { redeo xa + ka }
+dici(fo(1).es())
+"""
+        assert "__n_ka" not in rust_of(src)
+        assert compile_and_run(src).strip() == "6"

@@ -47,6 +47,8 @@ I128_MIN = -(2**127)
 I128_MAX = 2**127 - 1
 
 _INT_LIT = re.compile(r"\s*AgoType::Int\((-?[0-9]+)\)")
+# A native i128 local (see AgoCodeGenerator: `-a` locals live in `__n_<name>`)
+_NAT = re.compile(r"\s*AgoType::Int\((__n_[A-Za-z_0-9]+)\)")
 _IDENT = re.compile(r"\s*([A-Za-z_][A-Za-z_0-9]*)")
 _CLONE = re.compile(r"\.clone\(\)")
 _KNOWN = set(_ARITH) | set(_CMP) | set(_BOOL) | {"unary_minus", "not"}
@@ -98,6 +100,10 @@ class _Parse:
         if m:
             self.i = m.end()
             return ("int", int(m.group(1)))
+        m = _NAT.match(s, self.i)
+        if m:
+            self.i = m.end()
+            return ("nat", m.group(1))
         m = _IDENT.match(s, self.i)
         if not m:
             return None
@@ -148,6 +154,36 @@ def _parse(expr: str) -> Node:
     return node
 
 
+def _has_nat(node) -> bool:
+    if node[0] == "nat":
+        return True
+    return node[0] == "call" and any(_has_nat(a) for a in node[2])
+
+
+def _pure_int(node) -> bool:
+    """Arithmetic over literals and native locals only (no runtime tags)."""
+    if node[0] in ("int", "nat"):
+        return True
+    if node[0] != "call":
+        return False
+    _, op, args = node
+    if op in _ARITH and len(args) == 2 or op == "unary_minus" and len(args) == 1:
+        return all(_pure_int(a) for a in args)
+    return False
+
+
+def native_int(expr: str) -> Optional[str]:
+    """Native i128 Rust for `expr` if it is integer arithmetic over literals
+    and native locals (so it is an Int without any runtime check), else None."""
+    node = _parse(expr)
+    if node is None or not _pure_int(node):
+        return None
+    folded = _fold(node)
+    if folded is not None:
+        return f"{folded}i128"
+    return _int_expr(node, {})
+
+
 def _has_div(node) -> bool:
     if node[0] != "call":
         return False
@@ -169,6 +205,8 @@ def _int_expr(node, names: dict[str, str]) -> Optional[str]:
     kind = node[0]
     if kind == "int":
         return f"({node[1]}i128)"
+    if kind == "nat":
+        return node[1]
     if kind in ("var", "opaque"):
         return f"(*{names[node[1]]})"
     _, op, args = node
@@ -268,7 +306,7 @@ def _with_temps(node, varlist: list[str]):
 
 def _render(node) -> str:
     """Generic (AgoType) Rust for a node."""
-    if node[0] == "int":
+    if node[0] in ("int", "nat"):
         return f"AgoType::Int({node[1]})"
     if node[0] in ("var", "opaque"):
         return node[1]
@@ -285,7 +323,7 @@ def _prepare(expr: str):
         return None
     leaves: list[str] = []
     _vars(node, leaves)
-    if not leaves:
+    if not leaves and not _has_nat(node):
         return None
     opaque = any(not v.isidentifier() for v in leaves)
     if not opaque:
@@ -326,6 +364,10 @@ def fast_value(expr: str, conv=None) -> str:
         wrap = "AgoType::Bool"
     if native is None:
         return conv(expr)
+    if not leaves:
+        # Only native locals: the value is known without a runtime check.
+        body = conv(f"{wrap}({native})")
+        return f"{{ {lets} {body} }}" if lets else body
     body = f"match {scrut} {{ {pat} => {conv(f'{wrap}({native})')}, _ => {conv(generic)} }}"
     return f"{{ {lets} {body} }}" if lets else f"({body})"
 
@@ -345,5 +387,7 @@ def fast_cond(expr: str) -> str:
     native = _bool_expr(node, names)
     if native is None:
         return generic_cond
+    if not leaves:
+        return f"{{ {lets} {native} }}" if lets else native
     body = f"match {scrut} {{ {pat} => {native}, _ => matches!({generic}, AgoType::Bool(true)) }}"
     return f"{{ {lets} {body} }}" if lets else f"({body})"

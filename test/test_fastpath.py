@@ -60,3 +60,24 @@ si xa > 3 et non (xa > 10) {
 }
 """
     assert compile_and_run(src).split() == ["15", "12", "-4", "-1", "ok"]
+
+
+def test_native_int_pure_arithmetic():
+    from src.AgoFastPath import native_int
+    e = "add(&AgoType::Int(__n_sa), &modulo(&AgoType::Int(__n_ia), &AgoType::Int(7)))"
+    assert native_int(e) == "(__n_sa + imod(__n_ia, (7i128)))"
+    assert native_int("AgoType::Int(__n_x)") == "__n_x"
+    assert native_int("multiply(&AgoType::Int(6), &AgoType::Int(7))") == "42i128"
+
+
+def test_native_int_rejects_dynamic_values():
+    from src.AgoFastPath import native_int
+    assert native_int("add(&xa, &AgoType::Int(1))") is None  # AgoType variable
+    assert native_int("fa(&AgoType::Int(1))") is None  # call may return inanis
+    assert native_int("less_than(&AgoType::Int(__n_x), &AgoType::Int(1))") is None  # bool
+
+
+def test_native_leaves_need_no_guard():
+    assert fast_cond("less_equal(&AgoType::Int(__n_pa), &AgoType::Int(__n_na))") == "(__n_pa <= __n_na)"
+    out = fast_value("add(&AgoType::Int(__n_pa), &ya)")
+    assert out.startswith("(match (&ya, )")  # only the AgoType leaf is guarded
