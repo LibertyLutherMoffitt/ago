@@ -2727,8 +2727,8 @@ class AgoCodeGenerator:
 
         if pairs:
             pairs_str = ", ".join(pairs)
-            return f"AgoType::Struct(HashMap::from([{pairs_str}]))"
-        return "AgoType::Struct(HashMap::new())"
+            return f"AgoType::Struct(Box::new(HashMap::from([{pairs_str}])))"
+        return "AgoType::Struct(Box::default())"
 
     def _find_captured_vars(self, body: Any, local_vars: set) -> set:
         """Find variables used in lambda body that aren't locally declared.

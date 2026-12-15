@@ -147,7 +147,7 @@ impl AgoType {
             // --- List to Range ---
             (AgoType::IntList(val), TargetType::Range) => {
                 let len = val.len() as i128;
-                AgoType::Range(AgoRange {
+                AgoType::range(AgoRange {
                     start: 0,
                     end: len - 1,
                     inclusive: true,
@@ -155,7 +155,7 @@ impl AgoType {
             }
             (AgoType::FloatList(val), TargetType::Range) => {
                 let len = val.len() as i128;
-                AgoType::Range(AgoRange {
+                AgoType::range(AgoRange {
                     start: 0,
                     end: len - 1,
                     inclusive: true,
@@ -163,7 +163,7 @@ impl AgoType {
             }
             (AgoType::BoolList(val), TargetType::Range) => {
                 let len = val.len() as i128;
-                AgoType::Range(AgoRange {
+                AgoType::range(AgoRange {
                     start: 0,
                     end: len - 1,
                     inclusive: true,
@@ -171,7 +171,7 @@ impl AgoType {
             }
             (AgoType::StringList(val), TargetType::Range) => {
                 let len = val.len() as i128;
-                AgoType::Range(AgoRange {
+                AgoType::range(AgoRange {
                     start: 0,
                     end: len - 1,
                     inclusive: true,
@@ -179,7 +179,7 @@ impl AgoType {
             }
             (AgoType::ListAny(val), TargetType::Range) => {
                 let len = val.len() as i128;
-                AgoType::Range(AgoRange {
+                AgoType::range(AgoRange {
                     start: 0,
                     end: len - 1,
                     inclusive: true,
@@ -445,7 +445,7 @@ impl AgoType {
                         .into_iter()
                         .map(|(k, v)| (k, AgoType::IntList(v)))
                         .collect();
-                    return AgoType::Struct(struct_map);
+                    return AgoType::Struct(Box::new(struct_map));
                 }
                 
                 // Check if all elements are 2-element lists
@@ -474,7 +474,7 @@ impl AgoType {
                             struct_map.insert(key, inner[1].clone());
                         }
                     }
-                    return AgoType::Struct(struct_map);
+                    return AgoType::Struct(Box::new(struct_map));
                 }
                 
                 // Case 3: Default - keys are index strings
@@ -483,7 +483,7 @@ impl AgoType {
                     .enumerate()
                     .map(|(idx, item)| (idx.to_string(), item.clone()))
                     .collect();
-                AgoType::Struct(struct_map)
+                AgoType::Struct(Box::new(struct_map))
             }
 
             // --- Struct to StringList (keys) ---

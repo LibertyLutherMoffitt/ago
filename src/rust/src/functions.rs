@@ -96,7 +96,7 @@ pub fn apertu(val: &AgoType) -> AgoType {
                 map.insert("filenames".to_string(), AgoType::String(path.clone()));
                 map.insert("contentes".to_string(), AgoType::String(content));
                 map.insert("filesizea".to_string(), AgoType::Int(filesize));
-                AgoType::Struct(map)
+                AgoType::Struct(Box::new(map))
             }
             Err(e) => panic!("Failed to open file '{}': {}", path, e),
         },

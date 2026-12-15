@@ -48,7 +48,7 @@ macro_rules! comparison_op {
 /// Implements the '..' operator for inclusive ranges.
 pub fn slice(left: &AgoType, right: &AgoType) -> AgoType {
     match (left, right) {
-        (AgoType::Int(start), AgoType::Int(end)) => AgoType::Range(AgoRange {
+        (AgoType::Int(start), AgoType::Int(end)) => AgoType::range(AgoRange {
             start: *start,
             end: *end,
             inclusive: true,
@@ -63,7 +63,7 @@ pub fn slice(left: &AgoType, right: &AgoType) -> AgoType {
 /// Implements the '.<' operator for exclusive ranges.
 pub fn sliceto(left: &AgoType, right: &AgoType) -> AgoType {
     match (left, right) {
-        (AgoType::Int(start), AgoType::Int(end)) => AgoType::Range(AgoRange {
+        (AgoType::Int(start), AgoType::Int(end)) => AgoType::range(AgoRange {
             start: *start,
             end: *end,
             inclusive: false,

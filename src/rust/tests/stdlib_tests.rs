@@ -16,7 +16,7 @@ fn sample_struct() -> AgoType {
     let mut map = HashMap::new();
     map.insert("a".to_string(), AgoType::Int(1));
     map.insert("b".to_string(), AgoType::String("hello".to_string()));
-    AgoType::Struct(map)
+    AgoType::Struct(Box::new(map))
 }
 
 fn sample_any_list() -> AgoType {
@@ -64,7 +64,7 @@ fn test_species() {
         AgoType::String("StringList".to_string())
     );
     assert_eq!(
-        species(&AgoType::Struct(HashMap::new())),
+        species(&AgoType::Struct(Box::default())),
         AgoType::String("Struct".to_string())
     );
     assert_eq!(
@@ -73,7 +73,7 @@ fn test_species() {
     );
     assert_eq!(species(&AgoType::Null), AgoType::String("Null".to_string()));
     assert_eq!(
-        species(&AgoType::Range(AgoRange {
+        species(&AgoType::range(AgoRange {
             start: 1,
             end: 5,
             inclusive: true
@@ -161,7 +161,7 @@ fn test_as_type_container_conversions() {
         AgoType::Bool(true)
     );
     assert_eq!(
-        AgoType::Struct(HashMap::new()).as_type(TargetType::Bool),
+        AgoType::Struct(Box::default()).as_type(TargetType::Bool),
         AgoType::Bool(false)
     );
 
@@ -668,7 +668,7 @@ fn test_slice_operator_creation() {
     let range = slice(&AgoType::Int(1), &AgoType::Int(5));
     assert_eq!(
         range,
-        AgoType::Range(AgoRange {
+        AgoType::range(AgoRange {
             start: 1,
             end: 5,
             inclusive: true
@@ -678,7 +678,7 @@ fn test_slice_operator_creation() {
     let range_reverse = slice(&AgoType::Int(5), &AgoType::Int(1));
     assert_eq!(
         range_reverse,
-        AgoType::Range(AgoRange {
+        AgoType::range(AgoRange {
             start: 5,
             end: 1,
             inclusive: true
@@ -691,7 +691,7 @@ fn test_sliceto_operator_creation() {
     let range = sliceto(&AgoType::Int(1), &AgoType::Int(5));
     assert_eq!(
         range,
-        AgoType::Range(AgoRange {
+        AgoType::range(AgoRange {
             start: 1,
             end: 5,
             inclusive: false
@@ -701,7 +701,7 @@ fn test_sliceto_operator_creation() {
     let range_reverse = sliceto(&AgoType::Int(5), &AgoType::Int(1));
     assert_eq!(
         range_reverse,
-        AgoType::Range(AgoRange {
+        AgoType::range(AgoRange {
             start: 5,
             end: 1,
             inclusive: false
@@ -723,7 +723,7 @@ fn test_range_operator_panic_non_int_sliceto() {
 
 #[test]
 fn test_range_as_type_to_string() {
-    let inclusive_range = AgoType::Range(AgoRange {
+    let inclusive_range = AgoType::range(AgoRange {
         start: 1,
         end: 5,
         inclusive: true,
@@ -733,7 +733,7 @@ fn test_range_as_type_to_string() {
         AgoType::String("1..5".to_string())
     );
 
-    let exclusive_range = AgoType::Range(AgoRange {
+    let exclusive_range = AgoType::range(AgoRange {
         start: 1,
         end: 5,
         inclusive: false,
@@ -747,7 +747,7 @@ fn test_range_as_type_to_string() {
 #[test]
 fn test_range_as_type_to_bool() {
     // Valid ranges
-    let inclusive_valid = AgoType::Range(AgoRange {
+    let inclusive_valid = AgoType::range(AgoRange {
         start: 1,
         end: 5,
         inclusive: true,
@@ -757,7 +757,7 @@ fn test_range_as_type_to_bool() {
         AgoType::Bool(true)
     );
 
-    let exclusive_valid = AgoType::Range(AgoRange {
+    let exclusive_valid = AgoType::range(AgoRange {
         start: 1,
         end: 5,
         inclusive: false,
@@ -767,7 +767,7 @@ fn test_range_as_type_to_bool() {
         AgoType::Bool(true)
     );
 
-    let single_point_inclusive = AgoType::Range(AgoRange {
+    let single_point_inclusive = AgoType::range(AgoRange {
         start: 5,
         end: 5,
         inclusive: true,
@@ -778,7 +778,7 @@ fn test_range_as_type_to_bool() {
     );
 
     // Invalid ranges (start > end or start == end for exclusive)
-    let inclusive_invalid = AgoType::Range(AgoRange {
+    let inclusive_invalid = AgoType::range(AgoRange {
         start: 5,
         end: 1,
         inclusive: true,
@@ -788,7 +788,7 @@ fn test_range_as_type_to_bool() {
         AgoType::Bool(false)
     );
 
-    let exclusive_invalid = AgoType::Range(AgoRange {
+    let exclusive_invalid = AgoType::range(AgoRange {
         start: 5,
         end: 1,
         inclusive: false,
@@ -798,7 +798,7 @@ fn test_range_as_type_to_bool() {
         AgoType::Bool(false)
     );
 
-    let exclusive_empty = AgoType::Range(AgoRange {
+    let exclusive_empty = AgoType::range(AgoRange {
         start: 5,
         end: 5,
         inclusive: false,
@@ -812,7 +812,7 @@ fn test_range_as_type_to_bool() {
 #[test]
 fn test_range_as_type_to_intlist() {
     // Inclusive ranges
-    let inclusive_range = AgoType::Range(AgoRange {
+    let inclusive_range = AgoType::range(AgoRange {
         start: 1,
         end: 5,
         inclusive: true,
@@ -822,7 +822,7 @@ fn test_range_as_type_to_intlist() {
         AgoType::IntList(vec![1, 2, 3, 4, 5])
     );
 
-    let single_point_inclusive = AgoType::Range(AgoRange {
+    let single_point_inclusive = AgoType::range(AgoRange {
         start: 5,
         end: 5,
         inclusive: true,
@@ -832,7 +832,7 @@ fn test_range_as_type_to_intlist() {
         AgoType::IntList(vec![5])
     );
 
-    let inclusive_negative = AgoType::Range(AgoRange {
+    let inclusive_negative = AgoType::range(AgoRange {
         start: -2,
         end: 2,
         inclusive: true,
@@ -843,7 +843,7 @@ fn test_range_as_type_to_intlist() {
     );
 
     // Exclusive ranges
-    let exclusive_range = AgoType::Range(AgoRange {
+    let exclusive_range = AgoType::range(AgoRange {
         start: 1,
         end: 5,
         inclusive: false,
@@ -853,7 +853,7 @@ fn test_range_as_type_to_intlist() {
         AgoType::IntList(vec![1, 2, 3, 4])
     );
 
-    let exclusive_empty = AgoType::Range(AgoRange {
+    let exclusive_empty = AgoType::range(AgoRange {
         start: 5,
         end: 5,
         inclusive: false,
@@ -863,7 +863,7 @@ fn test_range_as_type_to_intlist() {
         AgoType::IntList(vec![])
     );
 
-    let exclusive_negative = AgoType::Range(AgoRange {
+    let exclusive_negative = AgoType::range(AgoRange {
         start: -2,
         end: 2,
         inclusive: false,
@@ -874,7 +874,7 @@ fn test_range_as_type_to_intlist() {
     );
 
     // Invalid ranges (start > end)
-    let inclusive_invalid = AgoType::Range(AgoRange {
+    let inclusive_invalid = AgoType::range(AgoRange {
         start: 5,
         end: 1,
         inclusive: true,
@@ -884,7 +884,7 @@ fn test_range_as_type_to_intlist() {
         AgoType::IntList(vec![])
     );
 
-    let exclusive_invalid = AgoType::Range(AgoRange {
+    let exclusive_invalid = AgoType::range(AgoRange {
         start: 5,
         end: 1,
         inclusive: false,
@@ -899,7 +899,7 @@ fn test_range_as_type_to_intlist() {
 fn test_list_as_type_to_range() {
     // Non-empty list
     let list = AgoType::IntList(vec![10, 20, 30]); // length 3
-    let expected_range = AgoType::Range(AgoRange {
+    let expected_range = AgoType::range(AgoRange {
         start: 0,
         end: 2,
         inclusive: true,
@@ -908,7 +908,7 @@ fn test_list_as_type_to_range() {
 
     // Empty list
     let empty_list = AgoType::StringList(vec![]); // length 0
-    let expected_empty_range = AgoType::Range(AgoRange {
+    let expected_empty_range = AgoType::range(AgoRange {
         start: 0,
         end: -1,
         inclusive: true,

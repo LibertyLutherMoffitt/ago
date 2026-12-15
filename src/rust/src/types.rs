@@ -13,9 +13,10 @@ pub enum AgoType {
     FloatList(Vec<f64>),
     BoolList(Vec<bool>),
     StringList(Vec<String>),
-    Struct(HashMap<String, AgoType>),
+    // Boxed: keeps AgoType at 32 bytes (HashMap alone is 48)
+    Struct(Box<HashMap<String, AgoType>>),
     ListAny(Vec<AgoType>), // For lists of mixed types
-    Range(AgoRange),
+    Range(Box<AgoRange>),
     #[default]
     Null, // Representing Ago's 'inanis'
 }
@@ -63,4 +64,12 @@ pub struct FileStruct {
     pub filename: AgoString,
     pub content: AgoString,
     pub filesize: AgoInt,
+}
+
+impl AgoType {
+    /// Builds a `Range` value (ranges are boxed to keep `AgoType` small).
+    #[inline]
+    pub fn range(r: AgoRange) -> AgoType {
+        AgoType::Range(Box::new(r))
+    }
 }
