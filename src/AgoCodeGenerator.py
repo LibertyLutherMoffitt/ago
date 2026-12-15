@@ -5,11 +5,14 @@ This module walks the AST produced by the parser and generates
 equivalent Rust code using the ago_stdlib runtime library.
 """
 
+import json
 import os
 import re
 from typing import Any, Optional
 
-from src.AgoFastPath import fast_cond, fast_value, may_panic, native_bool, native_num
+from src.AgoFastPath import (
+    fast_cond, fast_value, fold_concat, may_panic, native_bool, native_num, native_str,
+)
 
 
 def to_dict(node: Any) -> dict:
@@ -88,6 +91,7 @@ MUTATING_STDLIB_FUNCTIONS = {
 }
 
 
+_LINE_TAG = re.compile(r"/\*@(\d+)\*/")
 _STR_KEY = re.compile(r'^AgoType::String\(("(?:[^"\\]|\\.)*")\.to_string\(\)\)$')
 _INT_IDX = r"&AgoType::Int\((__n_[A-Za-z_0-9]+|-?[0-9]+)\)"
 _GET_INT_IDX = re.compile(r"\bget\(&([A-Za-z_][A-Za-z_0-9]*), " + _INT_IDX + r"\)")
@@ -184,10 +188,32 @@ _LITERAL_CTOR = {
 
 
 # Native typed locals: TargetType -> (Rust name prefix, Rust type)
-_NATIVE_KINDS = {"Int": ("__n_", "i128"), "Float": ("__nf_", "f64"), "Bool": ("__nb_", "bool")}
+_NATIVE_KINDS = {
+    "Int": ("__n_", "i128"), "Float": ("__nf_", "f64"), "Bool": ("__nb_", "bool"),
+    "String": ("__ns_", "String"),
+    "IntList": ("__nvi_", "Vec<i128>"), "FloatList": ("__nvf_", "Vec<f64>"),
+    "BoolList": ("__nvb_", "Vec<bool>"),
+    # a struct local with fixed literal keys: one AgoType local per field,
+    # `__nsf_<name>__<key>_f` (see _struct_literal; the `_f` keeps
+    # the key's ending from passing for a typed variable's); `__nsu_<name>` marks a
+    # read of the whole struct, which this scheme does not cover
+    "Struct": ("__nsu_", None),
+}
+_STRUCT_PAIR = re.compile(r'\("([A-Za-z_][A-Za-z0-9_]*)"\.to_string\(\), (.*)\)', re.S)
+_LIST_ELEM_KIND = {"IntList": "Int", "FloatList": "Float", "BoolList": "Bool"}
+# AgoType of a native list local (a copy): only used where a copy is needed
+_NATIVE_LIST_REF = re.compile(r"AgoType::(Int|Float|Bool)List\((__nv[ifb]_[A-Za-z_0-9]+)\.clone\(\)\)")
+# kinds a native function twin can take and return
+_TWIN_KINDS = ("Int", "Float", "Bool")
+# a native string local passed to dici: print it without wrapping it
+_DICI_NATIVE = re.compile(r"\bdici\(&AgoType::String\((__ns_[A-Za-z_0-9]+)\.clone\(\)\)\)")
 
 # AGO_NO_NATIVE=1 turns native typed locals off (for A/B comparisons).
 _NATIVE_ENABLED = os.environ.get("AGO_NO_NATIVE", "") in ("", "0")
+
+class _NativeFnFail(Exception):
+    """A function body cannot be compiled as its native twin."""
+
 
 _LIST_TARGETS = {"IntList", "FloatList", "BoolList", "StringList", "ListAny"}
 
@@ -211,6 +237,14 @@ def conform_target(name: str) -> Optional[str]:
     suffix, _ = get_suffix_and_stem(name)
     target = ENDING_TO_RUST_TARGET.get(suffix) if suffix else None
     return None if target in (None, "Any") else target
+
+
+_LIST_ELEM_TARGET = {"IntList": "Int", "FloatList": "Float", "BoolList": "Bool", "StringList": "String"}
+
+
+def elem_target(name: str) -> Optional[str]:
+    """Element TargetType of a typed list name (-aem/-arum/-as/-erum), or None."""
+    return _LIST_ELEM_TARGET.get(conform_target(name) or "")
 
 
 def conform_expr(expr: str, target: Optional[str]) -> str:
@@ -281,6 +315,10 @@ class AgoCodeGenerator:
         # func name -> per-parameter flag: taken by value (mutated in body)
         self.byval_params: dict[str, list[bool]] = {}
         self.lambda_param_flags: dict[str, list[bool]] = {}
+        # Ago source line of the statement being generated (for error locations)
+        self._ago_line: int = 0
+        self.source_name = "program.ago"
+        self.prelude_lines = 0
         # Return-value conversion target of the function being generated
         self._return_target: Optional[str] = None
         # >0 while generating a closure body / a for-loop body
@@ -292,6 +330,18 @@ class AgoCodeGenerator:
         self._natives: set[str] = set()
         self._native_blocked: set[str] = set()
         self._native_failed: set[str] = set()
+        self._struct_fields: dict[str, list[str]] = {}
+        # Shared variables (see _shared_vars): captured by a lambda and
+        # written somewhere, so they live in an `AgoCell` named `__cell_<x>`.
+        # `_suspended` holds those loaded into a plain local for one statement.
+        self._cells: set[str] = set()
+        self._suspended: set[str] = set()
+        self._return_stores: list[str] = []
+        # Native twins (see _prepare_native_fns): function name ->
+        # (return kind, params, param kinds); `_native_ret` is the return
+        # kind while a twin is being generated.
+        self._native_fns: dict[str, tuple[str, list[str], list[str]]] = {}
+        self._native_ret: Optional[str] = None
 
     # -- native typed locals -------------------------------------------------
     #
@@ -316,11 +366,23 @@ class AgoCodeGenerator:
         blocked: set[str] = set()
         while True:
             self._natives, self._native_blocked, self._native_failed = set(), blocked, set()
+            self._struct_fields = {}
             gen()
             bad = self._native_failed & self._natives
             if self._natives:
                 text = self._STRING_LIT.sub('""', "\n".join(self.output_lines[start:]))
                 bad |= {n for n in self._natives if re.search(rf"\b{re.escape(n)}\b", text)}
+                # A native string read as an AgoType costs a copy (an AgoType
+                # local would lend it): only concatenation and dici read it.
+                text = _DICI_NATIVE.sub("", text)
+                bad |= {
+                    n for n in self._natives
+                    if f"AgoType::String(__ns_{n}.clone())" in text
+                }
+                bad |= {n for n in self._natives if f"__nsu_{n}" in text}
+                for m in _NATIVE_LIST_REF.finditer(text):
+                    if not text.startswith(".as_type(TargetType::String)", m.end()):
+                        bad |= {n for n in self._natives if self._native_name(n) == m.group(2)}
             if not bad:
                 break
             blocked = blocked | bad
@@ -334,6 +396,7 @@ class AgoCodeGenerator:
             _NATIVE_ENABLED
             and conform_target(name) in _NATIVE_KINDS
             and name not in self._native_blocked
+            and name not in self._cells
         )
 
     @staticmethod
@@ -342,6 +405,10 @@ class AgoCodeGenerator:
 
     def _native_ref(self, name: str) -> str:
         """The AgoType value of a native local."""
+        if conform_target(name) == "Struct":
+            return f"__nsu_{name}"
+        if conform_target(name) == "String" or conform_target(name) in _LIST_ELEM_KIND:
+            return f"AgoType::{conform_target(name)}({self._native_name(name)}.clone())"
         return f"AgoType::{conform_target(name)}({self._native_name(name)})"
 
     @staticmethod
@@ -352,7 +419,93 @@ class AgoCodeGenerator:
             return native_num(expr, "i")
         if target == "Float":
             return native_num(expr, "f")
+        if target == "String":
+            return native_str(expr)
+        if target in _LIST_ELEM_KIND:
+            return AgoCodeGenerator._native_list(expr, target)
         return native_bool(expr)
+
+    @staticmethod
+    def _native_list(expr: str, target: str) -> Optional[str]:
+        """`vec![..]` for a list literal whose elements are all native."""
+        m = _NATIVE_LIST_REF.fullmatch(expr)
+        if m and m.group(1) + "List" == target:
+            return f"{m.group(2)}.clone()"
+        head = "AgoType::ListAny(vec!["
+        if not (expr.startswith(head) and expr.endswith("])")):
+            return None
+        body = expr[len(head):-2].strip()
+        if not body:
+            return "Vec::new()"
+        items = _split_top_args(body)
+        if items is None:
+            return None
+        kind = _LIST_ELEM_KIND[target]
+        out = []
+        for item in items:
+            n = AgoCodeGenerator._native_value(item, kind)
+            if n is None:
+                return None
+            out.append(n)
+        return f"vec![{', '.join(out)}]"
+
+    @staticmethod
+    def _struct_literal(expr: str) -> Optional[list[tuple[str, str]]]:
+        """(key, value) pairs of a struct literal with distinct identifier keys."""
+        head = "AgoType::Struct(Box::new(HashMap::from(["
+        if expr == "AgoType::Struct(Box::default())":
+            return []
+        if not (expr.startswith(head) and expr.endswith("])))")):
+            return None
+        items = _split_top_args(expr[len(head):-4])
+        if items is None:
+            return None
+        pairs = []
+        for item in items:
+            m = _STRUCT_PAIR.fullmatch(item.strip())
+            if not m:
+                return None
+            pairs.append((m.group(1), m.group(2)))
+        keys = [k for k, _ in pairs]
+        return pairs if len(set(keys)) == len(keys) else None
+
+    def _struct_field(self, result: str, key: str) -> Optional[str]:
+        """The local holding field `key` if `result` reads a native struct."""
+        if not result.startswith("__nsu_"):
+            return None
+        name = result[len("__nsu_"):]
+        if key in self._struct_fields.get(name, ()):
+            return f"__nsf_{name}__{key}_f"
+        return None
+
+    def _native_list_insert(self, func: str, receiver: str, args: list) -> Optional[str]:
+        """`list_insert(..)` for inseri on a native list, else None.
+
+        The call is a statement (inseri returns nothing), so it stays a
+        unit expression like the generic one.
+        """
+        nl = self._native_list_name(receiver)
+        if func != "inseri" or nl is None:
+            return None
+        name, kind = nl
+        if len(args) == 2:
+            ni = native_num(args[0], "i")
+            nv = self._native_value(args[1], kind)
+            if ni is not None and nv is not None:
+                vals = []
+                for v in (ni, nv):
+                    if re.search(rf"\b{name}\b", v):  # reads the list itself
+                        tmp = f"__temp_{self._get_temp_counter()}"
+                        self.emit(f"let {tmp} = {v};")
+                        v = tmp
+                    vals.append(v)
+                return f"list_insert(&mut {name}, {vals[0]}, {vals[1]})"
+        return None
+
+    def _native_list_name(self, expr: str) -> Optional[tuple[str, str]]:
+        """(native name, element kind) if expr reads a native list local."""
+        m = _NATIVE_LIST_REF.fullmatch(expr.strip())
+        return (m.group(2), m.group(1)) if m else None
 
     def _is_native(self, name: str) -> bool:
         return name in self._natives and name in self.declared_vars
@@ -527,6 +680,8 @@ class AgoCodeGenerator:
 
         # Direct reference to declared variable
         if name in self.declared_vars:
+            if self._is_cell(name):
+                return f"cell_get(&__cell_{name})"
             return f"{name}{clone_suffix}"
 
         # Special case: bare `id` without suffix (works like idium - Any type)
@@ -551,11 +706,18 @@ class AgoCodeGenerator:
                     # Found a base variable - generate cast
                     target_type = ENDING_TO_TARGET_TYPE.get(suffix)
                     if target_type:
-                        base = (
-                            self._native_ref(declared_var)
-                            if self._is_native(declared_var)
-                            else declared_var
-                        )
+                        if (
+                            self._is_native(declared_var)
+                            and conform_target(declared_var) in _LIST_ELEM_KIND
+                            and target_type == "Int"
+                        ):
+                            return f"AgoType::Int({self._native_name(declared_var)}.len() as i128)"
+                        if self._is_native(declared_var):
+                            base = self._native_ref(declared_var)
+                        elif self._is_cell(declared_var):
+                            base = f"cell_get(&__cell_{declared_var})"
+                        else:
+                            base = declared_var
                         # as_type takes &self and returns owned AgoType
                         return f"{base}.as_type(TargetType::{target_type})"
 
@@ -563,8 +725,9 @@ class AgoCodeGenerator:
         return f"{name}{clone_suffix}"
 
     def emit(self, line: str) -> None:
-        """Emit a line of code."""
-        self.output_lines.append(f"{self.indent()}{line}")
+        """Emit a line of code, tagged with the Ago line it comes from."""
+        mark = f"/*@{self._ago_line}*/" if self._ago_line else ""
+        self.output_lines.append(f"{self.indent()}{mark}{line}")
 
     def emit_raw(self, line: str) -> None:
         """Emit a line without indentation."""
@@ -581,7 +744,8 @@ class AgoCodeGenerator:
         # Note: Lambdas are now generated inline as closures (not as top-level functions)
         # This allows them to capture variables from their surrounding scope
 
-        # Second pass: generate user function declarations
+        # Native twins of numeric functions, then the generic functions
+        self._prepare_native_fns(ast)
         self._collect_functions(ast)
 
         # Generate main function wrapper
@@ -591,7 +755,9 @@ class AgoCodeGenerator:
         self.emit("let _ago_out = OutputGuard;")
 
         # Process the AST
+        self._cells = self._shared_vars(ast)
         self._with_native_locals(lambda: self._process_principio(ast))
+        self._cells = set()
 
         self.indent_level -= 1
         self.emit_raw("}")
@@ -602,7 +768,36 @@ class AgoCodeGenerator:
         code = _GET_STR_KEY.sub(r"get_field(&\1, \2)", code)
         # list[i] with a native local or literal index: no AgoType for i
         code = _GET_INT_IDX.sub(r"get_at(&\1, \2)", code)
-        return _PUT_INT_IDX.sub(r"put_at(&mut \1, \2, ", code)
+        code = _PUT_INT_IDX.sub(r"put_at(&mut \1, \2, ", code)
+        code = _DICI_NATIVE.sub(r"dici_str(&\1)", code)
+        return self._attach_source_map(code)
+
+    def _attach_source_map(self, code: str) -> str:
+        """Strip the /*@N*/ line tags and append a Rust-line -> Ago-line table.
+
+        At a runtime error the panic hook walks the backtrace, finds frames in
+        main.rs, and reports the Ago file and line (see source_map.rs).
+        """
+        table = []
+        out = []
+        for rust_line, line in enumerate(code.split("\n"), start=1):
+            if "/*@" in line:
+                parts = _LINE_TAG.split(line)
+                text = parts[0]
+                for i in range(1, len(parts), 2):
+                    table.append((rust_line, len(text) + 1, int(parts[i])))
+                    text += parts[i + 1]
+                line = text
+            out.append(line)
+        code = "\n".join(out)
+        name = json.dumps(self.source_name)
+        code = code.replace(
+            "let _ago_out = OutputGuard;",
+            f"let _ago_out = OutputGuard; ago_source({name}, {self.prelude_lines}, &__AGO_LINES);",
+            1,
+        )
+        rows = ", ".join(f"({a}, {b}, {c})" for a, b, c in table)
+        return code + f"\n\nstatic __AGO_LINES: [(u32, u32, u32); {len(table)}] = [{rows}];\n"
 
     def _tree_shake(self) -> None:
         """Drop functions that are never referenced from main.
@@ -695,8 +890,9 @@ class AgoCodeGenerator:
         # This includes function calls since they are valid expressions
         if "implicit_return" in d:
             # This is an expression statement - just evaluate it (not return, since it's not last)
-            expr = self._generate_expr(d["implicit_return"])
-            self.emit(f"{expr};")
+            self._with_cells(
+                stmt, lambda: self.emit(f"{self._generate_expr(d['implicit_return'])};")
+            )
             return
         
         # Otherwise, generate as normal statement (declarations, control flow, etc.)
@@ -745,8 +941,7 @@ class AgoCodeGenerator:
 
         # Check for implicit_return (expression statement in lambda) - return it
         if "implicit_return" in d:
-            expr = self._generate_expr(d["implicit_return"])
-            self.emit(expr)
+            self._with_cells(stmt, lambda: self._generate_expr(d["implicit_return"]), value=True)
             return
 
         # Check if this is a statement (should be processed normally)
@@ -754,18 +949,18 @@ class AgoCodeGenerator:
         
         # Return statement - handle explicitly
         if "return_stmt" in d or ("value" in d and d.get("return_stmt") is not None):
-            self._generate_return(stmt)
+            self._generate_statement(stmt)
             return
         
         # Declaration - process normally, return Null
         if "name" in d and "value" in d and "target" not in d:
-            self._generate_declaration(stmt)
+            self._generate_statement(stmt)
             self.emit("AgoType::Null")
             return
         
         # Reassignment - process normally, return Null
         if "target" in d and "value" in d:
-            self._generate_reassignment(stmt)
+            self._generate_statement(stmt)
             self.emit("AgoType::Null")
             return
         
@@ -785,13 +980,7 @@ class AgoCodeGenerator:
 
         # Call statement - the result should be returned
         if "call" in d:
-            call_d = to_dict(d["call"]) if not isinstance(d["call"], str) else {}
-            # New grammar: call_stmt = expr:item
-            if call_d.get("expr") is not None:
-                expr = self._generate_expr(call_d["expr"])
-            else:
-                expr = self._generate_expr(d["call"])
-            self.emit(expr)
+            self._with_cells(stmt, lambda: self._call_stmt_expr(d), value=True)
             return
 
         # Everything else is treated as an expression - return it
@@ -810,7 +999,9 @@ class AgoCodeGenerator:
         self.emit_raw("    get, set, inseri, removium, validate_list_type, into_iter,")
         self.emit_raw("    get_field, set_field, put, validate_list, add_assign, OutputGuard, idiv, imod, int_range,")
         self.emit_raw("    conform, fits, add_assign_as, get_at, put_at,")
-        self.emit_raw("    dici, apertu, species, exei, aequalam, scribi, audies")
+        self.emit_raw("    dici, apertu, species, exei, aequalam, scribi, audies, ago_source,")
+        self.emit_raw("    cell_new, cell_get, cell_set, ago_text, dici_str,")
+        self.emit_raw("    __fni_at, __fnf_at, __fnb_at, list_put, list_insert,")
         self.emit_raw("};")
         self.emit_raw("use std::collections::HashMap;")
         self.emit_raw("use std::rc::Rc;")
@@ -867,6 +1058,175 @@ class AgoCodeGenerator:
                 (str(d["name"]), start, len(self.output_lines))
             )
 
+    # -- native twins of numeric functions ------------------------------------
+    #
+    # A function whose name and parameters all end in -a / -ae / -am, and
+    # whose body ends in `redeo`, gets a twin over native values:
+    # `fiba(na)` -> `fn __fni_fiba(__n_na: i128) -> i128`.  Parameters are
+    # native locals (see _with_native_locals) and every `redeo` must compute
+    # a native value; otherwise the function has no twin.  The generic
+    # function calls the twin when its (converted) arguments have their
+    # parameters' types, and calls whose arguments are native call the twin
+    # directly.  inanis arguments, which never convert, keep the generic body.
+
+    @staticmethod
+    def _native_fn_name(name: str, kind: str) -> str:
+        return f"__fn{kind[0].lower()}_{name}"
+
+    def _block_stmts(self, block: Any) -> list:
+        if block is None:
+            return []
+        stmts = to_dict(block).get("stmts")
+        if stmts is None:
+            return []
+        sd = to_dict(stmts)
+        out = [sd["first"]] if sd.get("first") else []
+        for item in sd.get("rest") or []:
+            subs = item if isinstance(item, list) else [item]
+            for sub in subs:
+                if isinstance(sub, list):
+                    out.extend(x for x in sub if x and not isinstance(x, str))
+                elif sub and not isinstance(sub, str):
+                    out.append(sub)
+        return out
+
+    def _native_signature(self, d: dict):
+        if not _NATIVE_ENABLED:
+            return None
+        name = str(d["name"])
+        ret = conform_target(name)
+        if ret not in _TWIN_KINDS:
+            return None
+        params = self._parse_params(d.get("params"))
+        kinds = [conform_target(p) for p in params]
+        if any(k not in _TWIN_KINDS for k in kinds) or len(set(params)) != len(params):
+            return None
+        stmts = self._block_stmts(d.get("body"))
+        if not stmts or isinstance(stmts[-1], str):
+            return None
+        last = to_dict(stmts[-1])
+        if not ("return_stmt" in last or ("value" in last and last.get("return_stmt") is not None)):
+            return None
+        return ret, params, kinds
+
+    def _native_call(self, func: str, args: list[str]) -> Optional[str]:
+        """`AgoType::K(__fnk_f(native args))` when every argument is native."""
+        sig = self._native_fns.get(func)
+        if sig is None:
+            return None
+        ret, params, kinds = sig
+        if len(args) != len(params):
+            return None
+        nargs = []
+        for arg, kind in zip(args, kinds):
+            n = self._native_value(arg, kind)
+            if n is None:
+                return None
+            nargs.append(n)
+        return f"AgoType::{ret}({self._native_fn_name(func, ret)}({', '.join(nargs)}))"
+
+    @staticmethod
+    def _native_value(expr: str, kind: str) -> Optional[str]:
+        if kind == "Int":
+            return native_num(expr, "i")
+        if kind == "Float":
+            return native_num(expr, "f")
+        return native_bool(expr)
+
+    def _function_decls(self, ast: Any, out: list) -> list:
+        if ast is None or isinstance(ast, str):
+            return out
+        if isinstance(ast, (list, tuple)):
+            for item in ast:
+                self._function_decls(item, out)
+            return out
+        d = to_dict(ast)
+        if "name" in d and "body" in d and "params" in d:
+            out.append(ast)
+        return out
+
+    def _prepare_native_fns(self, ast: Any) -> None:
+        cands = {}
+        decls = self._function_decls(ast, [])
+        for decl in decls:
+            d = to_dict(decl)
+            sig = self._native_signature(d)
+            if sig is not None:
+                cands[str(d["name"])] = (decl, sig)
+        while cands:
+            self._native_fns = {n: sig for n, (_, sig) in cands.items()}
+            start = len(self.output_lines)
+            spans, failed = [], []
+            for name, (decl, sig) in cands.items():
+                s0 = len(self.output_lines)
+                if self._generate_native_function(decl, sig):
+                    spans.append((self._native_fn_name(name, sig[0]), s0, len(self.output_lines)))
+                else:
+                    failed.append(name)
+            if not failed:
+                self.function_spans.extend(spans)
+                return
+            # a twin may call one that failed: generate them all again
+            del self.output_lines[start:]
+            for name in failed:
+                del cands[name]
+        self._native_fns = {}
+
+    def _generate_native_function(self, decl: Any, sig) -> bool:
+        d = to_dict(decl)
+        name = str(d["name"])
+        ret, params, kinds = sig
+        body = d.get("body")
+        start = len(self.output_lines)
+        saved = (
+            self.declared_vars.copy(), self.indent_level, self._ref_params
+            if hasattr(self, "_ref_params") else set(),
+            getattr(self, "_lambda_params", set()), self._cells, self._suspended,
+            self._return_target, self._in_function, self._native_ret,
+            self._ago_line,
+        )
+
+        def gen() -> None:
+            sig_params = ", ".join(
+                f"mut {_NATIVE_KINDS[k][0]}{p}: {_NATIVE_KINDS[k][1]}"
+                for p, k in zip(params, kinds)
+            )
+            rust_ret = _NATIVE_KINDS[ret][1]
+            self.emit_raw("")
+            self.emit_raw(f"fn {self._native_fn_name(name, ret)}({sig_params}) -> {rust_ret} {{")
+            self.indent_level += 1
+            self._cells, self._suspended = self._shared_vars(body), set()
+            self._ref_params, self._lambda_params = set(), set()
+            for p, k in zip(params, kinds):
+                self.declared_vars.add(p)
+                if p in self._native_blocked or p in self._cells:
+                    self.emit(f"let mut {p} = AgoType::{k}({_NATIVE_KINDS[k][0]}{p});")
+                    self._bind_cell(p)
+                else:
+                    self._natives.add(p)
+            self._native_ret = ret
+            self._return_target = ret
+            self._in_function = True
+            self._process_block(body)
+            self.indent_level -= 1
+            self.emit_raw("}")
+
+        ok = True
+        outer = (self._natives, self._native_blocked, self._native_failed)
+        try:
+            self._with_native_locals(gen)
+        except _NativeFnFail:
+            del self.output_lines[start:]
+            self._natives, self._native_blocked, self._native_failed = outer
+            ok = False
+        (
+            self.declared_vars, self.indent_level, self._ref_params,
+            self._lambda_params, self._cells, self._suspended,
+            self._return_target, self._in_function, self._native_ret,
+            self._ago_line,
+        ) = saved
+        return ok
+
     def _process_principio(self, ast: Any) -> None:
         """Process the top-level principio rule."""
         if ast is None:
@@ -895,16 +1255,236 @@ class AgoCodeGenerator:
             return
         # Check for call statement
         if "call" in d:
-            call_d = to_dict(d["call"]) if not isinstance(d["call"], str) else {}
-            # New grammar: call_stmt = expr:item
-            if call_d.get("expr") is not None:
-                expr = self._generate_expr(call_d["expr"])
-            else:
-                expr = self._generate_expr(d["call"])
-            self.emit(f"{expr};")
+            info = getattr(item, "parseinfo", None)
+            outer = self._ago_line
+            if info is not None:
+                self._ago_line = info.line
+            self._with_cells(item, lambda: self.emit(f"{self._call_stmt_expr(d)};"))
+            self._ago_line = outer
             return
         # Process as statement
         self._generate_statement(item)
+
+    # -- shared variables ---------------------------------------------------
+    #
+    # A lambda sees the variables of the scope it was made in, not a copy of
+    # them: when either side assigns to one, the other sees the new value.
+    # Only variables that some lambda captures *and* something writes need
+    # this; they are stored in an `AgoCell` (Rc<RefCell<AgoType>>).  Reads
+    # copy the current value out.  A statement that writes one loads it into
+    # a plain local of the same name, runs as usual, and stores it back, so
+    # no borrow is ever held while user code (a lambda) runs.
+
+    @staticmethod
+    def _is_lambda_node(d: dict) -> bool:
+        return set(d) - {"parseinfo"} == {"body", "params"}
+
+    @staticmethod
+    def _first_id(node: Any) -> Optional[str]:
+        """The variable a simple reference expression names, if any."""
+        for _ in range(8):
+            if node is None or isinstance(node, str):
+                return node if isinstance(node, str) and node.isidentifier() else None
+            if isinstance(node, (list, tuple)):
+                return None
+            d = to_dict(node)
+            if isinstance(d.get("id"), str):
+                return d["id"]
+            for key in ("value", "base", "first", "expr"):
+                if d.get(key) is not None:
+                    node = d[key]
+                    break
+            else:
+                return None
+        return None
+
+    def _writes(self, node: Any, into_lambdas: bool) -> tuple[set[str], dict[str, int]]:
+        """Names assigned or mutated in place, and how often each is declared."""
+        written: set[str] = set()
+        declared: dict[str, int] = {}
+        seen: set[int] = set()
+
+        def visit(n: Any) -> None:
+            if n is None or isinstance(n, str):
+                return
+            if isinstance(n, (list, tuple)):
+                for item in n:
+                    visit(item)
+                return
+            if id(n) in seen:
+                return
+            seen.add(id(n))
+            d = to_dict(n)
+            if not into_lambdas and self._is_lambda_node(d):
+                return
+            target = d.get("target")
+            if isinstance(target, str):
+                written.add(target)
+            if "name" in d and "value" in d and "target" not in d and "params" not in d:
+                name = str(d["name"])
+                declared[name] = declared.get(name, 0) + 1
+            func = d.get("func")
+            if func is not None and str(func) in MUTATING_STDLIB_FUNCTIONS:
+                args = d.get("args")
+                if args is not None and not isinstance(args, str):
+                    first = self._first_id(to_dict(args).get("first"))
+                    if first:
+                        written.add(first)
+            if "base" in d and "ops" in d:
+                ops = d.get("ops") or []
+                for op in ops if isinstance(ops, (list, tuple)) else [ops]:
+                    if op is None or isinstance(op, str):
+                        continue
+                    call = to_dict(op).get("call")
+                    if call is not None and not isinstance(call, str):
+                        f = to_dict(call).get("func")
+                        if f is not None and str(f) in MUTATING_STDLIB_FUNCTIONS:
+                            base = self._first_id(d["base"])
+                            if base:
+                                written.add(base)
+                    break  # only the receiver itself is mutated in place
+            for key, val in d.items():
+                if key != "parseinfo" and val is not None:
+                    visit(val)
+
+        visit(node)
+        return written, declared
+
+    def _shared_vars(self, body: Any) -> set[str]:
+        """Variables of `body` that a lambda captures and something writes."""
+        lambdas: list[dict] = []
+        seen: set[int] = set()
+
+        def find(n: Any) -> None:
+            if n is None or isinstance(n, str):
+                return
+            if isinstance(n, (list, tuple)):
+                for item in n:
+                    find(item)
+                return
+            if id(n) in seen:
+                return
+            seen.add(id(n))
+            d = to_dict(n)
+            if "name" in d and "body" in d and "params" in d:
+                return  # a named function: its own scope
+            if self._is_lambda_node(d):
+                lambdas.append(d)
+            for key, val in d.items():
+                if key != "parseinfo" and val is not None:
+                    find(val)
+
+        find(body)
+        if not lambdas:
+            return set()
+        captured: set[str] = set()
+        for lam in lambdas:
+            used: set[str] = set()
+            seen_ids: set[int] = set()
+
+            def names(n: Any) -> None:
+                if n is None:
+                    return
+                if isinstance(n, str):
+                    if n.isidentifier():
+                        used.add(n)
+                    return
+                if isinstance(n, (list, tuple)):
+                    for item in n:
+                        names(item)
+                    return
+                if id(n) in seen_ids:
+                    return
+                seen_ids.add(id(n))
+                for key, val in to_dict(n).items():
+                    if key != "parseinfo" and val is not None:
+                        names(val)
+
+            names(lam["body"])
+            captured |= used - set(self._parse_params(lam.get("params")))
+        written, declared = self._writes(body, into_lambdas=True)
+        written |= {n for n, k in declared.items() if k > 1}
+        shared = captured & written
+        # Lambda-valued names hold an AgoLambda, not an AgoType; `id` is
+        # always a lambda's own parameter.
+        return {
+            n for n in shared
+            if n != "id" and not (len(n) > 1 and n.endswith("o"))
+            and get_suffix_and_stem(n)[0]
+        }
+
+    def _unit_as_null(self, expr: str) -> str:
+        """A lambda's last expression as a value: `inseri`/`set` give inanis."""
+        for f in ("inseri(", "set("):
+            if expr.startswith(f) and _closes_at_end(expr, len(f) - 1):
+                self.emit(f"{expr};")
+                return "AgoType::Null"
+        return expr
+
+    def _is_cell(self, name: str) -> bool:
+        return name in self._cells and name not in self._suspended
+
+    def _resolve_var(self, name: str) -> str:
+        if name in self.declared_vars:
+            return name
+        _, stem = get_suffix_and_stem(name)
+        if stem:
+            for dv in self.declared_vars:
+                if get_suffix_and_stem(dv)[1] == stem:
+                    return dv
+        return name
+
+    def _bind_cell(self, name: str) -> None:
+        """Move a freshly bound local into its shared cell."""
+        if name in self._cells:
+            self.emit(f"let __cell_{name} = cell_new({name}.clone());")
+
+    def _with_cells(self, stmt: Any, gen, value: bool = False) -> None:
+        """Run `gen` for a simple statement, routing writes to shared cells.
+
+        With `value`, `gen` returns the statement's value (a lambda's last
+        expression), which is kept in a temporary across the stores.
+        """
+        if value:
+            inner = gen
+            gen = lambda: self._unit_as_null(inner())
+        if not self._cells:
+            r = gen()
+            if value:
+                self.emit(r)
+            return
+        written, declared = self._writes(stmt, into_lambdas=False)
+        cells = {v for v in declared if self._is_cell(v)} | {
+            v for v in (self._resolve_var(w) for w in written) if self._is_cell(v)
+        }
+        if not cells:
+            r = gen()
+            if value:
+                self.emit(r)
+            return
+        for v in sorted(cells):
+            if v in self.declared_vars:
+                self.emit(f"let mut {v} = cell_get(&__cell_{v});")
+        old_suspended, old_stores = self._suspended, self._return_stores
+        self._suspended = self._suspended | cells
+        self._return_stores = sorted(cells)
+        try:
+            r = gen()
+        finally:
+            self._suspended, self._return_stores = old_suspended, old_stores
+        tmp = None
+        if value:
+            tmp = f"__val_{self._get_temp_counter()}"
+            self.emit(f"let {tmp} = {r};")
+        for v in sorted(cells):
+            if v not in self.declared_vars:
+                continue
+            if v in declared:
+                self.emit(f"let __cell_{v} = cell_new({v});")
+            else:
+                self.emit(f"cell_set(&__cell_{v}, {v});")
+        if tmp:
+            self.emit(tmp)
 
     def _find_mutated_vars(self, body: Any, params: set[str]) -> set[str]:
         """
@@ -1149,8 +1729,26 @@ class AgoCodeGenerator:
                     f"{{ {name} }} else {{ __cv_{name} = {name}.as_type(TargetType::{target}); &__cv_{name} }};"
                 )
 
-        # Clone parameters at function start if they're mutated
-        # For safety, also track which params we've cloned so we use the right variable
+        twin = self._native_fns.get(func_name)
+        if twin is not None:
+            # arguments of the parameters' types: run the native twin
+            ret, _, kinds = twin
+            call = self._native_fn_name(func_name, ret)
+            if params:
+                pats = ", ".join(f"AgoType::{k}(__d{i})" for i, k in enumerate(kinds))
+                vals = ", ".join(f"&{p}" for p in params)
+                args = ", ".join(f"*__d{i}" for i in range(len(params)))
+                self.emit(
+                    f"if let ({pats},) = ({vals},) {{ return AgoType::{ret}({call}({args})); }}"
+                )
+            else:
+                self.emit(f"return AgoType::{ret}({call}());")
+
+        old_cells, old_suspended = self._cells, self._suspended
+        self._cells, self._suspended = self._shared_vars(body), set()
+        for name in params:
+            if name not in lambda_params:
+                self._bind_cell(name)
 
         # Track parameters as declared
         old_declared = self.declared_vars.copy()
@@ -1190,6 +1788,7 @@ class AgoCodeGenerator:
         self._ref_params = old_ref_params
         self._current_func_returns_lambda = old_returns_lambda
         self._return_target = old_return_target
+        self._cells, self._suspended = old_cells, old_suspended
 
     def _parse_params(self, params_node: Any) -> list[str]:
         """Parse parameter list into variable names."""
@@ -1270,6 +1869,17 @@ class AgoCodeGenerator:
         """Generate code for a statement."""
         if stmt is None:
             return
+        info = getattr(stmt, "parseinfo", None)
+        if info is None:
+            self._generate_statement_at(stmt)
+            return
+        outer, self._ago_line = self._ago_line, info.line
+        try:
+            self._generate_statement_at(stmt)
+        finally:
+            self._ago_line = outer
+
+    def _generate_statement_at(self, stmt: Any) -> None:
 
         if isinstance(stmt, str):
             if stmt == "frio":
@@ -1289,13 +1899,13 @@ class AgoCodeGenerator:
 
         # Return statement
         if "return_stmt" in d or ("value" in d and d.get("return_stmt") is not None):
-            self._generate_return(stmt)
+            self._with_cells(stmt, lambda: self._generate_return(stmt))
         # Declaration: has name and value, no target
         elif "name" in d and "value" in d and "target" not in d:
-            self._generate_declaration(stmt)
+            self._with_cells(stmt, lambda: self._generate_declaration(stmt))
         # Reassignment: has target and value
         elif "target" in d and "value" in d:
-            self._generate_reassignment(stmt)
+            self._with_cells(stmt, lambda: self._generate_reassignment(stmt))
         # If statement
         elif "if_stmt" in d:
             self._generate_if(d["if_stmt"])
@@ -1313,13 +1923,7 @@ class AgoCodeGenerator:
             self._generate_for(stmt)
         # Call statement (now wraps an item via expr:)
         elif "call" in d:
-            call_d = to_dict(d["call"]) if not isinstance(d["call"], str) else {}
-            # New grammar: call_stmt = expr:item
-            if call_d.get("expr") is not None:
-                expr = self._generate_expr(call_d["expr"])
-            else:
-                expr = self._generate_expr(d["call"])
-            self.emit(f"{expr};")
+            self._with_cells(stmt, lambda: self.emit(f"{self._call_stmt_expr(d)};"))
         # Check for nested return
         elif "value" in d:
             inner = d["value"]
@@ -1327,6 +1931,13 @@ class AgoCodeGenerator:
                 inner_d = to_dict(inner)
                 if "return_stmt" in inner_d:
                     self._generate_return(inner)
+
+    def _call_stmt_expr(self, d: dict) -> str:
+        call_d = to_dict(d["call"]) if not isinstance(d["call"], str) else {}
+        # New grammar: call_stmt = expr:item
+        if call_d.get("expr") is not None:
+            return self._generate_expr(call_d["expr"])
+        return self._generate_expr(d["call"])
 
     def _generate_declaration(self, stmt: Any) -> None:
         """Generate variable declaration."""
@@ -1339,7 +1950,13 @@ class AgoCodeGenerator:
         expr = self._generate_expr(value)
         native = None
         if self._native_candidate(var_name):
-            native = self._native_code(expr, var_name)
+            if conform_target(var_name) == "Struct":
+                native = self._struct_literal(expr)
+                known = self._struct_fields.get(var_name)
+                if native is not None and known is not None and [k for k, _ in native] != known:
+                    native = None  # a struct name keeps one set of fields
+            else:
+                native = self._native_code(expr, var_name)
             if native is None:
                 self._native_failed.add(var_name)
         # Declaration needs an owned value
@@ -1365,6 +1982,13 @@ class AgoCodeGenerator:
             "as": "bool",
             "erum": "string",
         }
+        if native is not None and conform_target(var_name) == "Struct":
+            for key, val in native:
+                self.emit(f"let mut __nsf_{var_name}__{key}_f: AgoType = {self._ensure_owned(val)};")
+            self._struct_fields[var_name] = [k for k, _ in native]
+            self.declared_vars.add(var_name)
+            self._natives.add(var_name)
+            return
         if native is not None:
             rust_type = _NATIVE_KINDS[conform_target(var_name)][1]
             self.emit(f"let mut {self._native_name(var_name)}: {rust_type} = {native};")
@@ -1390,19 +2014,80 @@ class AgoCodeGenerator:
         has_index = index and isinstance(index, (list, tuple)) and len(index) > 0
 
         expr = self._generate_expr(value)
-        if not has_index and self._is_native(var_name):
+        if not has_index and self._is_native(var_name) and conform_target(var_name) != "Struct":
             native = self._native_code(expr, var_name)
             if native is not None:
-                self.emit(f"{self._native_name(var_name)} = {native};")
+                nn = self._native_name(var_name)
+                head = f'format!("{{}}'
+                if native.startswith(head) and conform_target(var_name) == "String":
+                    args = _split_top_args(native[len("format!("):-1])
+                    rest = args[2:] if args and len(args) > 2 and args[1] == nn else None
+                    if rest is not None and not any(
+                        re.search(rf"\b{nn}\b", a) for a in rest
+                    ):
+                        # s = s + ...: append in place (linear, not quadratic)
+                        if len(rest) == 1 and rest[0].startswith('"'):
+                            self.emit(f"{nn}.push_str({rest[0]});")
+                        else:
+                            fmt = "{}" * len(rest)
+                            self.emit(
+                                f'{{ use std::fmt::Write as _; let _ = write!({nn}, "{fmt}", {", ".join(rest)}); }}'
+                            )
+                        return
+                self.emit(f"{nn} = {native};")
                 return
             self._native_failed.add(var_name)
         # Reassignment needs an owned value
         expr = self._ensure_owned(expr)
 
+        if self._is_native(var_name) and conform_target(var_name) == "Struct":
+            fields = self._struct_fields.get(var_name, [])
+            if has_index and len(index) == 1:
+                lit = _STR_KEY.match(self._generate_indexing(index[0]))
+                key = lit.group(1)[1:-1] if lit else None
+                if key in fields:
+                    tmp = f"__temp_{self._get_temp_counter()}"
+                    self.emit(f"let {tmp} = {fast_value(self._ensure_owned(expr))};")
+                    self.emit(f"__nsf_{var_name}__{key}_f = {tmp};")
+                    return
+            elif not has_index:
+                pairs = self._struct_literal(expr)
+                if pairs is not None and [k for k, _ in pairs] == fields:
+                    tmps = []
+                    for _, val in pairs:  # all values first: they may read fields
+                        tmp = f"__temp_{self._get_temp_counter()}"
+                        self.emit(f"let {tmp} = {self._ensure_owned(val)};")
+                        tmps.append(tmp)
+                    for key, tmp in zip(fields, tmps):
+                        self.emit(f"__nsf_{var_name}__{key}_f = {tmp};")
+                    return
+            self._native_failed.add(var_name)
+            return
+        if has_index and self._is_native(var_name) and conform_target(var_name) in _LIST_ELEM_KIND:
+            # native list: xaem[i] = v with a native index and value
+            kind = _LIST_ELEM_KIND[conform_target(var_name)]
+            value = self._native_value(expr, kind) if len(index) == 1 else None
+            if value is not None:
+                tmp = f"__temp_{self._get_temp_counter()}"
+                self.emit(f"let {tmp} = {value};")
+                ni = native_num(self._generate_indexing(index[0]), "i")
+                if ni is not None:
+                    nn = self._native_name(var_name)
+                    if re.search(rf"\b{nn}\b", ni):  # xaem[xaem[1]] = v
+                        itmp = f"__idx_{self._get_temp_counter()}"
+                        self.emit(f"let {itmp} = {ni};")
+                        ni = itmp
+                    self.emit(f"list_put(&mut {nn}, {ni}, {tmp});")
+                    return
+            self._native_failed.add(var_name)
+            return
         if has_index:
             # Indexed assignment: var[idx] = value or var[idx1][idx2] = value
             # Evaluate RHS first to avoid borrow conflicts when RHS references var
             temp_val = f"__temp_{self._get_temp_counter()}"
+            if len(index) == 1:
+                # an element of a typed list name takes the list's element type
+                expr = conform_expr(expr, elem_target(var_name))
             self.emit(f"let {temp_val} = {expr};")
             
             if len(index) == 1:
@@ -1514,12 +2199,39 @@ class AgoCodeGenerator:
                 and name in self.declared_vars
                 and name not in getattr(self, "_ref_params", set())
                 and name not in getattr(self, "_lambda_params", set())
+                and name not in self._suspended
             ):
                 return name
         return expr
 
     def _generate_return(self, stmt: Any) -> None:
         """Generate return statement."""
+        if self._native_ret is not None and not self._return_stores:
+            d = to_dict(stmt)
+            rs = d.get("return_stmt")
+            value = rs[1] if isinstance(rs, list) and len(rs) >= 2 else d.get("value")
+            if value is None:
+                raise _NativeFnFail()
+            native = self._native_value(self._generate_expr(value), self._native_ret)
+            if native is None:
+                raise _NativeFnFail()
+            self.emit(f"return {native};")
+            return
+        stores = [v for v in self._return_stores if v in self.declared_vars]
+        if stores:
+            # the value is computed before the shared variables are stored
+            start = len(self.output_lines)
+            self._return_stores = []
+            self._generate_return(stmt)
+            ret = self.output_lines.pop()
+            assert len(self.output_lines) >= start
+            indent, _, rest = ret.partition("return ")
+            tmp = f"__ret_{self._get_temp_counter()}"
+            self.output_lines.append(f"{indent}let {tmp} = {rest}")
+            for v in stores:
+                self.emit(f"cell_set(&__cell_{v}, {v});")
+            self.emit(f"return {tmp};")
+            return
         d = to_dict(stmt)
         return_stmt = d.get("return_stmt")
         if return_stmt and isinstance(return_stmt, list) and len(return_stmt) >= 2:
@@ -1648,6 +2360,8 @@ class AgoCodeGenerator:
             if target is not None:
                 self.emit(f"let {mut}{iterator} = conform({iterator}, TargetType::{target});")
         self.declared_vars.add(iterator)
+        if iterator not in self._natives:
+            self._bind_cell(iterator)
         
         # Track this as a loop iterator (needs cloning when passed to lambdas)
         if not hasattr(self, "_loop_iterators"):
@@ -1883,7 +2597,10 @@ class AgoCodeGenerator:
             if op == "in":
                 # 'in' operator: needle in haystack -> contains(haystack, needle)
                 return f"{func}({right_ref}, {left_ref})"
-            return f"{func}({left_ref}, {right_ref})"
+            call = f"{func}({left_ref}, {right_ref})"
+            if op == "+":
+                return fold_concat(call) or call
+            return call
 
         return f"/* unknown op {op} */ AgoType::Null"
 
@@ -1982,10 +2699,24 @@ class AgoCodeGenerator:
                             cast_target = ENDING_TO_RUST_TARGET.get(call_suffix)
                             break
 
+            native = (
+                self._native_list_insert(actual_func_name, args[0], args[1:]) if args else None
+            )
+            if native is not None:
+                return native
             # Only add references for stdlib functions (they take &AgoType)
             # User-defined functions take AgoType by value
             if actual_func_name in STDLIB_FUNCTIONS:
                 ref_args = []
+                if actual_func_name in MUTATING_STDLIB_FUNCTIONS and args:
+                    # inseri(xs, xs[0], v): read xs before it is borrowed mutably
+                    target = args[0][:-8] if args[0].endswith(".clone()") else args[0]
+                    if target.isidentifier():
+                        for i in range(1, len(args)):
+                            if re.search(rf"\b{re.escape(target)}\b", args[i]):
+                                tmp = f"__temp_{self._get_temp_counter()}"
+                                self.emit(f"let {tmp} = {self._ensure_owned(args[i])};")
+                                args[i] = tmp
                 for i, arg in enumerate(args):
                     # For mutating functions, first arg needs &mut
                     if actual_func_name in MUTATING_STDLIB_FUNCTIONS and i == 0:
@@ -2000,8 +2731,18 @@ class AgoCodeGenerator:
                         ref_args.append(f"&{arg}")
                     else:
                         ref_args.append(arg)
+                if actual_func_name == "inseri" and len(ref_args) == 3:
+                    elem = elem_target(ref_args[0][len("&mut "):])
+                    if elem:
+                        value = self._ensure_owned(ref_args[2][1:])
+                        ref_args[2] = f"&{conform_expr(value, elem)}"
                 args_str = ", ".join(ref_args)
             else:
+                native = self._native_call(actual_func_name, args)
+                if native is not None:
+                    if cast_target:
+                        return f"{native}.as_type(TargetType::{cast_target})"
+                    return native
                 # User-defined function - pass by reference
                 args_str = ", ".join(self._user_args(actual_func_name, args))
 
@@ -2125,11 +2866,29 @@ class AgoCodeGenerator:
                 idx_expr_node = idx_d.get("expr")
                 if idx_expr_node:
                     idx_expr = self._generate_expr(idx_expr_node)
+                    lit = _STR_KEY.match(idx_expr)
+                    field = self._struct_field(result, lit.group(1)[1:-1]) if lit else None
+                    if field:
+                        result = field
+                        continue
+                    nl = self._native_list_name(result)
+                    ni = native_num(idx_expr, "i") if nl else None
+                    if ni is not None:  # (a range index is a slice: not native)
+                        name, kind = nl
+                        result = f"AgoType::{kind}(__fn{kind[0].lower()}_at(&{name}, {ni}))"
+                        continue
                     if not result.startswith("&"):
                         result = f"get(&{result}, &{idx_expr})"
                     else:
                         result = f"get({result}, &{idx_expr})"
             
+            # f(1)(2): call the lambda an -o function returned
+            elif op_d.get("apply") is not None:
+                args_node = to_dict(op_d["apply"]).get("args")
+                args = self._parse_args(args_node) if args_node else []
+                args_str = ", ".join(self._ensure_owned(a) for a in args)
+                result = f"({result})(&[{args_str}])"
+
             # Handle method call: meth:(PERIOD call:nodotcall_stmt)
             # Grammar creates both 'call' and 'meth' keys at the same level
             elif op_d.get("meth") is not None or op_d.get("call") is not None:
@@ -2171,7 +2930,8 @@ class AgoCodeGenerator:
                     # If it's a string literal, it will have quotes - strip them
                     if field_name_str.startswith('"') and field_name_str.endswith('"'):
                         field_name_str = field_name_str[1:-1]
-                    result = f'get_field(&{result}, "{field_name_str}")'
+                    field = self._struct_field(result, field_name_str)
+                    result = field or f'get_field(&{result}, "{field_name_str}")'
         
         return result
 
@@ -2189,6 +2949,9 @@ class AgoCodeGenerator:
             # Check if name IS a type suffix
             if func_name in ENDING_TO_TARGET_TYPE:
                 target_type = ENDING_TO_TARGET_TYPE[func_name]
+                nl = self._native_list_name(receiver_expr)
+                if nl and target_type == "Int":
+                    return f"AgoType::Int({nl[0]}.len() as i128)"
                 return self._optimize_cast_chain(receiver_expr, target_type)
             
             # Check for stem-based function call
@@ -2222,6 +2985,9 @@ class AgoCodeGenerator:
                         cast_target = ENDING_TO_RUST_TARGET.get(call_suffix)
                         break
         
+        native = self._native_list_insert(actual_func_name, receiver_expr, args)
+        if native is not None:
+            return native
         # Method chaining: receiver becomes first arg
         if actual_func_name in MUTATING_STDLIB_FUNCTIONS and base_var_name:
             # Resolve actual variable name
@@ -2248,6 +3014,10 @@ class AgoCodeGenerator:
                 else:
                     ref_args.append(arg)
             
+            elem = elem_target(actual_var)
+            if actual_func_name == "inseri" and elem and len(ref_args) == 2:
+                value = self._ensure_owned(ref_args[1][1:])
+                ref_args[1] = f"&{conform_expr(value, elem)}"
             receiver = f"&mut {actual_var}"
             all_args = [receiver] + ref_args
         elif actual_func_name in STDLIB_FUNCTIONS:
@@ -2256,6 +3026,11 @@ class AgoCodeGenerator:
             all_args = [receiver] + ref_args
         else:
             # User-defined functions
+            native = self._native_call(actual_func_name, [receiver_expr] + args)
+            if native is not None:
+                if cast_target:
+                    return f"{native}.as_type(TargetType::{cast_target})"
+                return native
             all_args = self._user_args(actual_func_name, [receiver_expr] + args)
         
         result = f"{actual_func_name}({', '.join(all_args)})"
@@ -2458,10 +3233,15 @@ class AgoCodeGenerator:
         self.indent_level = 0
         self._closure_depth += 1
         
+        old_suspended, old_stores = self._suspended, self._return_stores
+        self._suspended, self._return_stores = set(), []
+        old_native_ret, self._native_ret = self._native_ret, None
+        shared = captured & self._cells
         mutated = self._find_mutated_vars(body, local_vars | captured)
-        # Captures are by value: a lambda that assigns to one changes its own
-        # per-call copy (an Fn closure cannot mutate what it captured).
-        for var in sorted(captured & mutated):
+        # A captured variable nothing writes is captured as a copy; one that
+        # is written is shared through its cell (see _shared_vars).  What is
+        # left here is a write the analysis does not cover: it stays local.
+        for var in sorted((captured & mutated) - shared):
             self.emit(f"let mut {var} = {var}.clone();")
         if params:
             # Explicit params - unpack from args array
@@ -2470,6 +3250,7 @@ class AgoCodeGenerator:
                 mut = "mut " if p in mutated else ""
                 self.emit(f"let {mut}{p} = {conform_expr(arg, conform_target(p))};")
                 self.declared_vars.add(p)
+                self._bind_cell(p)
             if len(params) == 1 and params[0] != "id":
                 # `id` aliases the single parameter (checker allows id, ida, ides...)
                 self.emit(f"#[allow(unused_variables)] let id = {params[0]}.clone();")
@@ -2498,15 +3279,22 @@ class AgoCodeGenerator:
         self._in_id_lambda = old_in_lambda
         self._return_target = old_return_target
         self._ref_params = old_ref_params
+        self._suspended, self._return_stores = old_suspended, old_stores
+        self._native_ret = old_native_ret
         self._closure_depth -= 1
         
         # Build the inline move closure
         # Format: { let cap = cap.clone(); Rc::new(move |args: &[AgoType]| -> AgoType { body }) as AgoLambda }
-        body_code = " ".join(line.strip() for line in body_lines)
+        # one statement per Rust line, so runtime errors can name the Ago line
+        body_code = "\n".join(line.strip() for line in body_lines)
         
         if captured:
             # Clone captured variables before the closure
-            clone_stmts = " ".join(f"let {var} = {var}.clone();" for var in sorted(captured))
+            clone_stmts = " ".join(
+                f"let __cell_{var} = Rc::clone(&__cell_{var});" if var in shared
+                else f"let {var} = {var}.clone();"
+                for var in sorted(captured)
+            )
             return f"{{ {clone_stmts} Rc::new(move |args: &[AgoType]| -> AgoType {{ {body_code} }}) as AgoLambda }}"
         else:
             # No captures - simple closure
@@ -2527,7 +3315,13 @@ class AgoCodeGenerator:
         return result
 
 
-def generate(ast: Any) -> str:
-    """Generate Rust code from an Ago AST."""
+def generate(ast: Any, source_name: str = "program.ago", prelude_lines: int = 0) -> str:
+    """Generate Rust code from an Ago AST.
+
+    `source_name` and `prelude_lines` (lines of prelude in front of the user's
+    code) let runtime errors name the user's file and line.
+    """
     generator = AgoCodeGenerator()
+    generator.source_name = source_name
+    generator.prelude_lines = prelude_lines
     return generator.generate(ast)

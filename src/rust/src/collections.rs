@@ -1,7 +1,8 @@
-use crate::types::{AgoRange, AgoType};
+use crate::types::{AgoRange, AgoType, TargetType};
 
 /// Helper to compute slice bounds from a range
 #[inline]
+#[track_caller]
 fn range_bounds(range: &AgoRange, len: usize) -> (usize, usize) {
     let start = range.start.max(0) as usize;
     let end = if range.inclusive {
@@ -14,6 +15,7 @@ fn range_bounds(range: &AgoRange, len: usize) -> (usize, usize) {
 
 /// Gets a value from an indexable AgoType. Panics on error.
 #[inline]
+#[track_caller]
 pub fn get(iter: &AgoType, n: &AgoType) -> AgoType {
     // Hot path: list[int] (inlined into generated code).
     if let AgoType::Int(i) = n {
@@ -42,6 +44,7 @@ pub fn get(iter: &AgoType, n: &AgoType) -> AgoType {
 }
 
 #[inline(never)]
+#[track_caller]
 fn get_slow(iter: &AgoType, n: &AgoType) -> AgoType {
     match (iter, n) {
         // --- List Access by Index ---
@@ -138,6 +141,7 @@ fn get_slow(iter: &AgoType, n: &AgoType) -> AgoType {
 }
 
 /// Sets a value in a mutable, indexable AgoType. Panics on error.
+#[track_caller]
 pub fn set(iter: &mut AgoType, n: &AgoType, value: &AgoType) {
     match (iter, n) {
         // --- List Mutation ---
@@ -244,6 +248,7 @@ pub fn set(iter: &mut AgoType, n: &AgoType, value: &AgoType) {
 /// Inserts a value into an indexable AgoType. Panics on error.
 /// Name ends in -i (returns null/inanis)
 #[inline]
+#[track_caller]
 pub fn inseri(coll: &mut AgoType, key: &AgoType, value: &AgoType) {
     match (coll, key) {
         // --- List Insertion ---
@@ -307,6 +312,7 @@ pub fn inseri(coll: &mut AgoType, key: &AgoType, value: &AgoType) {
 
 /// Removes a value from an indexable AgoType and returns it. Panics on error.
 /// Name ends in -ium (returns Any)
+#[track_caller]
 pub fn removium(coll: &mut AgoType, key: &AgoType) -> AgoType {
     match (coll, key) {
         // --- List Removal ---
@@ -352,11 +358,10 @@ pub fn removium(coll: &mut AgoType, key: &AgoType) -> AgoType {
     }
 }
 
-/// Validates that all elements in a ListAny match the expected element type.
-/// Used for runtime type checking when assigning to typed lists.
+/// A copy of `list` with each element converted to `expected_elem`.
+#[track_caller]
 pub fn validate_list_type(list: &AgoType, expected_elem: &str) -> AgoType {
-    check_list_elems(list, expected_elem);
-    list.clone()
+    validate_list(list.clone(), expected_elem)
 }
 
 // --- Allocation-free / move-based fast paths used by generated code -------
@@ -364,6 +369,7 @@ pub fn validate_list_type(list: &AgoType, expected_elem: &str) -> AgoType {
 /// `s.field` / `s["field"]` with a literal key: no String allocation for
 /// the key on the hot path.
 #[inline]
+#[track_caller]
 pub fn get_field(coll: &AgoType, key: &str) -> AgoType {
     match coll {
         AgoType::Struct(map) => match map.get(key) {
@@ -376,6 +382,7 @@ pub fn get_field(coll: &AgoType, key: &str) -> AgoType {
 
 /// `s["field"] = v` with a literal key; `value` is moved in.
 #[inline]
+#[track_caller]
 pub fn set_field(coll: &mut AgoType, key: &str, value: AgoType) {
     match coll {
         AgoType::Struct(map) => {
@@ -391,6 +398,7 @@ pub fn set_field(coll: &mut AgoType, key: &str, value: AgoType) {
 
 /// `coll[i]` for a native integer index (no AgoType built for the index).
 #[inline]
+#[track_caller]
 pub fn get_at(coll: &AgoType, i: i128) -> AgoType {
     if let Ok(idx) = usize::try_from(i) {
         match coll {
@@ -417,12 +425,14 @@ pub fn get_at(coll: &AgoType, i: i128) -> AgoType {
 
 #[cold]
 #[inline(never)]
+#[track_caller]
 fn get_at_slow(coll: &AgoType, i: i128) -> AgoType {
     get_slow(coll, &AgoType::Int(i))
 }
 
 /// `coll[i] = value` for a native integer index.
 #[inline]
+#[track_caller]
 pub fn put_at(coll: &mut AgoType, i: i128, value: AgoType) {
     if let (AgoType::ListAny(list), Ok(idx)) = (&mut *coll, usize::try_from(i)) {
         if let Some(elem) = list.get_mut(idx) {
@@ -435,12 +445,14 @@ pub fn put_at(coll: &mut AgoType, i: i128, value: AgoType) {
 
 #[cold]
 #[inline(never)]
+#[track_caller]
 fn put_at_slow(coll: &mut AgoType, i: i128, value: AgoType) {
     put(coll, &AgoType::Int(i), value)
 }
 
 /// `coll[n] = value` with `value` moved in (no clone of the element).
 #[inline]
+#[track_caller]
 pub fn put(coll: &mut AgoType, n: &AgoType, value: AgoType) {
     match (coll, n) {
         (AgoType::ListAny(list), AgoType::Int(index)) => {
@@ -459,39 +471,16 @@ pub fn put(coll: &mut AgoType, n: &AgoType, value: AgoType) {
 
 /// Owned variant of `validate_list_type`: list literals are temporaries,
 /// so they are checked and passed through without being copied.
+#[track_caller]
 pub fn validate_list(list: AgoType, expected_elem: &str) -> AgoType {
-    if matches!(list, AgoType::ListAny(_)) {
-        // Reuse the checking logic; on success the original is returned.
-        check_list_elems(&list, expected_elem);
-    }
-    list
+    // A list stored in a typed list name: convert each element to its type.
+    let target = match expected_elem {
+        "int" => TargetType::IntList,
+        "float" => TargetType::FloatList,
+        "bool" => TargetType::BoolList,
+        "string" => TargetType::StringList,
+        _ => return list,
+    };
+    crate::casting::conform(list, target)
 }
 
-fn check_list_elems(list: &AgoType, expected_elem: &str) {
-    if let AgoType::ListAny(items) = list {
-        for (i, item) in items.iter().enumerate() {
-            let actual_type = match item {
-                AgoType::Int(_) => "int",
-                AgoType::Float(_) => "float",
-                AgoType::Bool(_) => "bool",
-                AgoType::String(_) => "string",
-                AgoType::IntList(_) => "int_list",
-                AgoType::FloatList(_) => "float_list",
-                AgoType::BoolList(_) => "bool_list",
-                AgoType::StringList(_) => "string_list",
-                AgoType::ListAny(_) => "list_any",
-                AgoType::Struct(_) => "struct",
-                AgoType::Range(_) => "range",
-                AgoType::Null => "null",
-            };
-            let matches =
-                actual_type == expected_elem || (actual_type == "int" && expected_elem == "float");
-            if !matches {
-                panic!(
-                    "List element {} has type '{}', but list expects '{}' elements",
-                    i, actual_type, expected_elem
-                );
-            }
-        }
-    }
-}

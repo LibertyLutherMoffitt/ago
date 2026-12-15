@@ -429,7 +429,12 @@ class _Parser:
         while True:
             r = self.indexing(e)
             if r is None:
-                break
+                # s.keya = v is s["keya"] = v
+                d = self.tok(e, ".")
+                r = self.ident(d) if d >= 0 else None
+                if r is None:
+                    break
+                r = AST(expr=AST(str=f'"{r[0]}"'), field=r[0]), r[1]
             index.append(r[0])
             e = r[1]
         e = self.tok(e, "=")
@@ -697,6 +702,19 @@ class _Parser:
         r = self.indexing(p)
         if r is not None:
             return AST(idx=r[0]), r[1]
+        if p < self.n and self.text[p] == "(":
+            # f(1)(2): call what the item evaluated to.  The "(" must follow
+            # directly, so a parenthesised expression on the next line is
+            # never read as a call.
+            args = None
+            e = p + 1
+            r = self.expression_list(e)
+            if r is not None:
+                args, e = r
+            e = self.tok(e, ")")
+            if e >= 0:
+                return AST(apply=AST(args=args)), e
+            return None
         e = self.tok(p, ".")
         if e < 0:
             return None

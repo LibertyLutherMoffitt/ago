@@ -35,6 +35,28 @@ pub type AgoListAny = Vec<AgoType>;
 // Use Rc instead of Box so lambdas can be cloned for recursive functions
 pub type AgoLambda = Rc<dyn Fn(&[AgoType]) -> AgoType>;
 
+/// A variable shared between a scope and the lambdas that capture it.
+pub type AgoCell = Rc<std::cell::RefCell<AgoType>>;
+
+#[inline]
+#[track_caller]
+pub fn cell_new(value: AgoType) -> AgoCell {
+    Rc::new(std::cell::RefCell::new(value))
+}
+
+/// The cell's current value (a copy: no borrow outlives the call).
+#[inline]
+#[track_caller]
+pub fn cell_get(cell: &AgoCell) -> AgoType {
+    cell.borrow().clone()
+}
+
+#[inline]
+#[track_caller]
+pub fn cell_set(cell: &AgoCell, value: AgoType) {
+    *cell.borrow_mut() = value;
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgoRange {
     pub start: AgoInt,
@@ -69,6 +91,7 @@ pub struct FileStruct {
 impl AgoType {
     /// Builds a `Range` value (ranges are boxed to keep `AgoType` small).
     #[inline]
+    #[track_caller]
     pub fn range(r: AgoRange) -> AgoType {
         AgoType::Range(Box::new(r))
     }

@@ -46,6 +46,9 @@
 
             # VS Code extension sources (installed with `ago vscode`)
             cp -r vscode_ext $out/lib/ago/
+
+            # The browser playground page (`ago playground`)
+            cp -r playground $out/lib/ago/
             
             # Copy the compiled stdlib (needed for linking)
             cp -r src/rust/target $out/lib/ago/src/rust/

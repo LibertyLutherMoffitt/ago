@@ -39,6 +39,10 @@ Ago to Rust, and cargo compiles it against the runtime crate `ago_stdlib`.
 ## Tooling
 
 - `ago vscode`: installs `vscode_ext/` (see `src/AgoVSCode.py`).
+- `ago lsp|fmt|test|watch|doc|explain|playground`: one module each in `src/`
+  (`AgoLSP.py`, `AgoFormat.py`, ...), dispatched from `SUBCOMMANDS` in
+  `main.py`. They share `src/AgoIndex.py` (names, scopes, doc comments) and
+  `src/AgoExplain.py` (error codes). New checker messages need a code there.
 - See `docs/tooling.md` for planned tools.
 
 ## Testing

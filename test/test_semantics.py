@@ -815,3 +815,46 @@ za := nomes()
     assert not any("'xes'" in e for e in errors)  # string + int is a string
     assert any("'list_any' is not a numeric type" in e for e in errors)
     assert any("'za'" in e and "string" in e for e in errors)
+
+
+# ---------- CALLING A RESULT, FIELD ASSIGNMENT ----------
+
+
+def test_calling_the_result_of_an_o_function_is_allowed():
+    src = """\
+des addo(xa) {
+    redeo des(ya) { redeo xa + ya }
+}
+za := addo(1)(2)
+"""
+    assert run_semantics(src) == []
+
+
+def test_calling_the_result_of_a_lambda_call_is_an_error():
+    src = """\
+go := des(xa) { redeo xa }
+za := go(1)(2)
+"""
+    errors = run_semantics(src)
+    assert len(errors) == 1
+    assert "can be called" in str(errors[0])
+
+
+def test_field_assignment_on_a_struct_is_allowed():
+    src = """\
+su := {"keya": 1}
+su.keya = 5
+su.inner = {"b": 2}
+su.inner.b = 3
+"""
+    assert run_semantics(src) == []
+
+
+def test_field_assignment_on_a_list_is_an_error():
+    src = """\
+xaem := [1]
+xaem.foo = 1
+"""
+    errors = run_semantics(src)
+    assert len(errors) == 1
+    assert "struct field" in str(errors[0])

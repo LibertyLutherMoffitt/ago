@@ -6,6 +6,7 @@ use crate::types::{AgoRange, AgoType};
 /// small (the formatting machinery is not duplicated into every caller).
 #[cold]
 #[inline(never)]
+#[track_caller]
 fn type_panic(what: &str, left: &AgoType, right: &AgoType) -> ! {
     panic!("{} {:?} and {:?}", what, left, right)
 }
@@ -13,6 +14,7 @@ fn type_panic(what: &str, left: &AgoType, right: &AgoType) -> ! {
 macro_rules! numeric_op {
     ($name:ident, $op:tt) => {
         #[inline]
+        #[track_caller]
         pub fn $name(left: &AgoType, right: &AgoType) -> AgoType {
             match (left, right) {
                 (AgoType::Float(a), AgoType::Float(b)) => AgoType::Float(a $op b),
@@ -27,6 +29,7 @@ macro_rules! numeric_op {
 
 macro_rules! bitwise_op {
     ($name:ident, $op:tt) => {
+        #[track_caller]
         pub fn $name(left: &AgoType, right: &AgoType) -> AgoType {
             match (left, right) {
                 (AgoType::Int(a), AgoType::Int(b)) => AgoType::Int(a $op b),
@@ -39,6 +42,7 @@ macro_rules! bitwise_op {
 macro_rules! comparison_op {
     ($name:ident, $op:tt) => {
         #[inline]
+        #[track_caller]
         pub fn $name(left: &AgoType, right: &AgoType) -> AgoType {
             let result = match (left, right) {
                 (AgoType::Float(a), AgoType::Float(b)) => a $op b,
@@ -55,6 +59,7 @@ macro_rules! comparison_op {
 
 /// Implements the '..' operator for inclusive ranges.
 #[inline]
+#[track_caller]
 pub fn slice(left: &AgoType, right: &AgoType) -> AgoType {
     match (left, right) {
         (AgoType::Int(start), AgoType::Int(end)) => AgoType::range(AgoRange {
@@ -71,6 +76,7 @@ pub fn slice(left: &AgoType, right: &AgoType) -> AgoType {
 
 /// Implements the '.<' operator for exclusive ranges.
 #[inline]
+#[track_caller]
 pub fn sliceto(left: &AgoType, right: &AgoType) -> AgoType {
     match (left, right) {
         (AgoType::Int(start), AgoType::Int(end)) => AgoType::range(AgoRange {
@@ -88,6 +94,7 @@ pub fn sliceto(left: &AgoType, right: &AgoType) -> AgoType {
 /// Native bounds for `pro x in a..b` / `pro x in a.<b` loops over a range
 /// literal. Same error as `slice`/`sliceto` for non-integers.
 #[inline]
+#[track_caller]
 pub fn int_range(left: &AgoType, right: &AgoType, inclusive: bool) -> std::ops::RangeInclusive<i128> {
     match (left, right) {
         (AgoType::Int(start), AgoType::Int(end)) => {
@@ -109,6 +116,7 @@ pub fn int_range(left: &AgoType, right: &AgoType, inclusive: bool) -> std::ops::
 /// Implements the '+' operator.
 /// Handles numeric addition, string concatenation, and list concatenation.
 #[inline]
+#[track_caller]
 pub fn add(left: &AgoType, right: &AgoType) -> AgoType {
     if let (AgoType::Int(a), AgoType::Int(b)) = (left, right) {
         return AgoType::Int(a + b);
@@ -117,6 +125,7 @@ pub fn add(left: &AgoType, right: &AgoType) -> AgoType {
 }
 
 #[inline(never)]
+#[track_caller]
 fn add_slow(left: &AgoType, right: &AgoType) -> AgoType {
     match (left, right) {
         // Numeric
@@ -172,6 +181,7 @@ numeric_op!(multiply, *);
 macro_rules! int_div_op {
     ($name:ident, $op:tt) => {
         #[inline]
+        #[track_caller]
         pub fn $name(left: &AgoType, right: &AgoType) -> AgoType {
             match (left, right) {
                 (AgoType::Int(a), AgoType::Int(b)) => {
@@ -196,6 +206,7 @@ int_div_op!(modulo, %);
 
 /// Native `/` used by codegen fast paths; same result and panics as `divide`.
 #[inline]
+#[track_caller]
 pub fn idiv(a: i128, b: i128) -> i128 {
     if let (Ok(x), Ok(y)) = (i64::try_from(a), i64::try_from(b)) {
         if y != 0 && !(x == i64::MIN && y == -1) {
@@ -207,6 +218,7 @@ pub fn idiv(a: i128, b: i128) -> i128 {
 
 /// Native `%` used by codegen fast paths; same result and panics as `modulo`.
 #[inline]
+#[track_caller]
 pub fn imod(a: i128, b: i128) -> i128 {
     if let (Ok(x), Ok(y)) = (i64::try_from(a), i64::try_from(b)) {
         if y != 0 && !(x == i64::MIN && y == -1) {
@@ -219,6 +231,7 @@ pub fn imod(a: i128, b: i128) -> i128 {
 /// `target = target + right`, in place.  Strings and lists are appended to
 /// instead of rebuilt, so accumulating loops are linear, not quadratic.
 #[inline]
+#[track_caller]
 pub fn add_assign(target: &mut AgoType, right: &AgoType) {
     match (&mut *target, right) {
         (AgoType::Int(a), AgoType::Int(b)) => *a += *b,
@@ -237,6 +250,7 @@ pub fn add_assign(target: &mut AgoType, right: &AgoType) {
 /// `add_assign` into a typed name: only the general (type-changing) arm
 /// needs converting back to the name's type, so the fast arms stay as-is.
 #[inline]
+#[track_caller]
 pub fn add_assign_as(target: &mut AgoType, right: &AgoType, t: crate::types::TargetType) {
     match (&mut *target, right) {
         (AgoType::Int(a), AgoType::Int(b)) => *a += *b,
@@ -254,6 +268,7 @@ pub fn add_assign_as(target: &mut AgoType, right: &AgoType, t: crate::types::Tar
 
 #[cold]
 #[inline(never)]
+#[track_caller]
 fn add_assign_as_slow(target: &mut AgoType, right: &AgoType, t: crate::types::TargetType) {
     *target = crate::casting::conform(add(target, right), t);
 }
@@ -269,6 +284,7 @@ bitwise_op!(bitwise_xor, ^);
 
 /// Implements the logical 'and' operator. Panics if inputs are not booleans.
 #[inline]
+#[track_caller]
 pub fn and(left: &AgoType, right: &AgoType) -> AgoType {
     match (left, right) {
         (AgoType::Bool(a), AgoType::Bool(b)) => AgoType::Bool(*a && *b),
@@ -278,6 +294,7 @@ pub fn and(left: &AgoType, right: &AgoType) -> AgoType {
 
 /// Implements the logical 'or' operator. Panics if inputs are not booleans.
 #[inline]
+#[track_caller]
 pub fn or(left: &AgoType, right: &AgoType) -> AgoType {
     match (left, right) {
         (AgoType::Bool(a), AgoType::Bool(b)) => AgoType::Bool(*a || *b),
@@ -287,6 +304,7 @@ pub fn or(left: &AgoType, right: &AgoType) -> AgoType {
 
 /// Implements the unary 'not' operator.
 #[inline]
+#[track_caller]
 pub fn not(val: &AgoType) -> AgoType {
     match val {
         AgoType::Bool(a) => AgoType::Bool(!a),
@@ -296,6 +314,7 @@ pub fn not(val: &AgoType) -> AgoType {
 
 /// Implements the unary '-' operator.
 #[inline]
+#[track_caller]
 pub fn unary_minus(val: &AgoType) -> AgoType {
     match val {
         AgoType::Int(a) => AgoType::Int(-a),
@@ -306,6 +325,7 @@ pub fn unary_minus(val: &AgoType) -> AgoType {
 
 /// Implements the unary '+' operator (generally a no-op).
 #[inline]
+#[track_caller]
 pub fn unary_plus(val: &AgoType) -> AgoType {
     match val {
         AgoType::Int(_) | AgoType::Float(_) => val.clone(),
@@ -314,6 +334,7 @@ pub fn unary_plus(val: &AgoType) -> AgoType {
 }
 
 /// Implements the 'in' operator.
+#[track_caller]
 pub fn contains(haystack: &AgoType, needle: &AgoType) -> AgoType {
     let result = match haystack {
         AgoType::String(h) => {
@@ -364,6 +385,7 @@ pub fn contains(haystack: &AgoType, needle: &AgoType) -> AgoType {
 /// Implements the null-coalescing '?:' operator.
 /// Returns the left value if it is not Null. Otherwise, returns the right value.
 /// Panics if both values are Null.
+#[track_caller]
 pub fn elvis(left: &AgoType, right: &AgoType) -> AgoType {
     if !matches!(left, AgoType::Null) {
         return left.clone();

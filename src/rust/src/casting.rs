@@ -3,6 +3,7 @@ use crate::types::{AgoRange, AgoType, TargetType};
 impl AgoType {
     // This function will perform the actual conversion.
     // It now panics on error instead of returning a Result.
+    #[track_caller]
     pub fn as_type(&self, target: TargetType) -> AgoType {
         match (self, target) {
             // --- Any Conversions (dynamic/generic typing) ---
@@ -44,14 +45,15 @@ impl AgoType {
             }
             (AgoType::Bool(val), TargetType::String) => AgoType::String(val.to_string()),
 
-            (AgoType::String(val), TargetType::Int) => val
-                .parse::<i128>()
-                .map(AgoType::Int)
-                .unwrap_or_else(|_| panic!("Cannot cast string '{}' to Int", val)),
-            (AgoType::String(val), TargetType::Float) => val
-                .parse::<f64>()
-                .map(AgoType::Float)
-                .unwrap_or_else(|_| panic!("Cannot cast string '{}' to Float", val)),
+            // (a match, not a closure: the panic keeps #[track_caller]'s location)
+            (AgoType::String(val), TargetType::Int) => match val.parse::<i128>() {
+                Ok(v) => AgoType::Int(v),
+                Err(_) => panic!("Cannot cast string '{}' to Int", val),
+            },
+            (AgoType::String(val), TargetType::Float) => match val.parse::<f64>() {
+                Ok(v) => AgoType::Float(v),
+                Err(_) => panic!("Cannot cast string '{}' to Float", val),
+            },
             (AgoType::String(val), TargetType::Bool) => AgoType::Bool(!val.is_empty()),
             (AgoType::String(val), TargetType::StringList) => {
                 AgoType::StringList(val.chars().map(|c| c.to_string()).collect())
@@ -520,6 +522,7 @@ use std::borrow::Cow;
 
 /// Does `v` already satisfy a name ending whose type is `t`?
 #[inline]
+#[track_caller]
 pub fn fits(v: &AgoType, t: TargetType) -> bool {
     match (v, t) {
         (_, TargetType::Any) | (AgoType::Null, _) => true,
@@ -527,18 +530,20 @@ pub fn fits(v: &AgoType, t: TargetType) -> bool {
         | (AgoType::Float(_), TargetType::Float)
         | (AgoType::Bool(_), TargetType::Bool)
         | (AgoType::String(_), TargetType::String) => true,
+        // Any list fits a list-of-anything name; a typed list name holds a
+        // typed vector (a ListAny is converted element by element, once).
         (
             AgoType::IntList(_)
             | AgoType::FloatList(_)
             | AgoType::BoolList(_)
             | AgoType::StringList(_)
             | AgoType::ListAny(_),
-            TargetType::IntList
-            | TargetType::FloatList
-            | TargetType::BoolList
-            | TargetType::StringList
-            | TargetType::ListAny,
-        ) => true,
+            TargetType::ListAny,
+        )
+        | (AgoType::IntList(_), TargetType::IntList)
+        | (AgoType::FloatList(_), TargetType::FloatList)
+        | (AgoType::BoolList(_), TargetType::BoolList)
+        | (AgoType::StringList(_), TargetType::StringList) => true,
         (AgoType::Struct(_), TargetType::Struct) => true,
         (AgoType::Range(_), TargetType::Range) => true,
         _ => false,
@@ -547,12 +552,14 @@ pub fn fits(v: &AgoType, t: TargetType) -> bool {
 
 #[cold]
 #[inline(never)]
+#[track_caller]
 fn conform_slow(v: &AgoType, t: TargetType) -> AgoType {
     v.as_type(t)
 }
 
 /// Convert an owned value to the type of the name it is stored in.
 #[inline]
+#[track_caller]
 pub fn conform(v: AgoType, t: TargetType) -> AgoType {
     if fits(&v, t) {
         v
@@ -563,6 +570,7 @@ pub fn conform(v: AgoType, t: TargetType) -> AgoType {
 
 /// Borrowing variant for by-reference parameters: no copy when it fits.
 #[inline]
+#[track_caller]
 pub fn conform_ref(v: &AgoType, t: TargetType) -> Cow<'_, AgoType> {
     if fits(v, t) {
         Cow::Borrowed(v)
@@ -573,6 +581,7 @@ pub fn conform_ref(v: &AgoType, t: TargetType) -> Cow<'_, AgoType> {
 
 /// In-place variant (after `x += y`, which may change x's type).
 #[inline]
+#[track_caller]
 pub fn conform_mut(v: &mut AgoType, t: TargetType) {
     if !fits(v, t) {
         *v = conform_slow(v, t);

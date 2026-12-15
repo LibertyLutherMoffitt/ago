@@ -17,6 +17,7 @@ thread_local! {
 
 /// Flushes buffered output. Called before reading stdin, before exiting,
 /// and when `OutputGuard` (held by every generated `main`) is dropped.
+#[track_caller]
 pub fn flush_stdout() {
     let _ = OUT.try_with(|out| {
         if let Ok(mut out) = out.try_borrow_mut() {
@@ -31,6 +32,7 @@ pub fn flush_stdout() {
 pub struct OutputGuard;
 
 impl Drop for OutputGuard {
+    #[track_caller]
     fn drop(&mut self) {
         flush_stdout();
     }
@@ -38,28 +40,46 @@ impl Drop for OutputGuard {
 
 /// Prints a string to stdout. Returns Null.
 /// Name ends in -i (returns null/inanis)
+#[track_caller]
 pub fn dici(val: &AgoType) -> AgoType {
     match val {
-        AgoType::String(s) => {
-            let buffered = OUT.with(|out| match out.borrow_mut().as_mut() {
-                Some(w) => {
-                    let _ = w.write_all(s.as_bytes());
-                    let _ = w.write_all(b"\n");
-                    true
-                }
-                None => false,
-            });
-            if !buffered {
-                println!("{}", s);
-            }
-        }
+        AgoType::String(s) => dici_str(s),
         _ => panic!("dici expects a String, got {:?}", val),
+    }
+}
+
+/// `dici` of a native string local (no AgoType around it).
+pub fn dici_str(s: &str) -> AgoType {
+    let buffered = OUT.with(|out| match out.borrow_mut().as_mut() {
+        Some(w) => {
+            let _ = w.write_all(s.as_bytes());
+            let _ = w.write_all(b"\n");
+            true
+        }
+        None => false,
+    });
+    if !buffered {
+        println!("{}", s);
     }
     AgoType::Null
 }
 
+/// A value as text, the way `.as_type(TargetType::String)` makes it, without
+/// copying a string that already is one.
+#[track_caller]
+pub fn ago_text(val: &AgoType) -> std::borrow::Cow<'_, str> {
+    match val {
+        AgoType::String(s) => std::borrow::Cow::Borrowed(s),
+        other => match other.as_type(crate::types::TargetType::String) {
+            AgoType::String(s) => std::borrow::Cow::Owned(s),
+            _ => unreachable!(),
+        },
+    }
+}
+
 // writes a string to a file named filename, fails otherwise.
 // names end in -i (returns null/inanis)
+#[track_caller]
 pub fn scribi(filename: &AgoType, content: &AgoType) -> AgoType {
     if let (AgoType::String(path), AgoType::String(data)) = (filename, content) {
         match std::fs::write(path, data) {
@@ -73,6 +93,7 @@ pub fn scribi(filename: &AgoType, content: &AgoType) -> AgoType {
 
 // reads in a line from stdin, "input()" style
 // name ends in -es (returns string)
+#[track_caller]
 pub fn audies() -> AgoType {
     flush_stdout();
     let mut input = String::new();
@@ -86,6 +107,7 @@ pub fn audies() -> AgoType {
 
 /// Opens a file and returns its contents as a struct.
 /// Name ends in -u (returns struct)
+#[track_caller]
 pub fn apertu(val: &AgoType) -> AgoType {
     match val {
         AgoType::String(path) => match std::fs::read_to_string(path) {
@@ -106,6 +128,7 @@ pub fn apertu(val: &AgoType) -> AgoType {
 
 /// Returns the string name of an AgoType.
 /// Name ends in -es (returns string)
+#[track_caller]
 pub fn species(val: &AgoType) -> AgoType {
     let type_name = match val {
         AgoType::Int(_) => "Int",
@@ -126,6 +149,7 @@ pub fn species(val: &AgoType) -> AgoType {
 
 /// Exits the program with the given exit code.
 /// Name ends in -i (returns null/inanis - never returns)
+#[track_caller]
 pub fn exei(code: &AgoType) -> AgoType {
     if let AgoType::Int(exit_code) = code {
         flush_stdout();
@@ -137,6 +161,7 @@ pub fn exei(code: &AgoType) -> AgoType {
 
 /// Checks equality of two values.
 /// Name ends in -am (returns bool)
+#[track_caller]
 pub fn aequalam(left: &AgoType, right: &AgoType) -> AgoType {
     AgoType::Bool(left == right)
 }

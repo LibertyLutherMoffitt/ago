@@ -464,3 +464,23 @@ des celerorduum(luum, xo) {
     si la <= I { redeo luum }
     redeo _quickuum(luum, 0, la - I, xo)
 }
+
+# affirmi - test assertion: stops the program with a failure unless condam is true.
+# nuntiumes says what was expected; it is printed when the assertion fails.
+# Used by `ago test`. Name ends in -i (returns nothing)
+des affirmi(condam, nuntiumes) {
+    si non condam {
+        dici("affirmatio falsa: " + nuntiumes)
+        exei(I)
+    }
+}
+
+# aequalitasi - test assertion: stops the program with a failure unless the
+# two values are equal, printing both. Used by `ago test`.
+# Name ends in -i (returns nothing)
+des aequalitasi(habitium, exspectatium) {
+    si non aequalam(habitium, exspectatium) {
+        dici("affirmatio falsa: " + habites + " non est " + exspectates)
+        exei(I)
+    }
+}

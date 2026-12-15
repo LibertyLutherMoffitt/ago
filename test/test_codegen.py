@@ -1705,7 +1705,7 @@ si non okam vel ka == 0 {
 
 
 class TestValidProgramsCompile:
-    """Valid programs whose generated Rust once failed to build."""
+    """Valid programs found by a random-program fuzzer whose Rust did not build."""
 
     def test_literals_take_ownership(self):
         # list/struct literals of locals and by-reference params, `.5`/`-.1`
@@ -1761,7 +1761,8 @@ pro ses in ["a"] {
     dici(ses)
 }
 """
-        assert compile_and_run(src).split() == ["8", "5", "10", "11", "a!"]
+        # the lambda shares `na` with the outer scope
+        assert compile_and_run(src).split() == ["8", "6", "10", "11", "a!"]
 
     def test_index_that_reads_the_list(self):
         src = """
@@ -1811,7 +1812,8 @@ fo := des {
 dici(fo(0).es())
 dici(xaem[0].es())
 """
-        assert compile_and_run(src).split() == ["2", "1", "2"]
+        # the lambda's removium changes the shared list
+        assert compile_and_run(src).split() == ["2", "1", "1"]
 
     def test_deeply_nested_expression_generates_quickly(self):
         # shared AST subtrees once made the mutation/capture scans 2^depth,
@@ -1824,3 +1826,248 @@ dici(xaem[0].es())
         start = time.perf_counter()
         rust_of(src)
         assert time.perf_counter() - start < 5
+
+
+class TestListConversion:
+    """A list stored in a typed list name has each element converted."""
+
+    def test_declaration_params_and_element_writes(self):
+        src = """
+xerum := [1, 2]
+dici(xerum[0] + "!")
+luum := [1, "2", 3.5]
+yerum := luum
+dici(yerum[2] + "?")
+zaem := ["4", "5"]
+dici((zaem[0] + zaem[1]).es())
+des listerum(xerum) {
+    redeo xerum
+}
+dici(listerum([7, 8])[1] + ".")
+vium := 5
+xerum[0] = vium
+xerum.inseri(0, 7)
+dici(xerum[0] + xerum[1] + "#")
+"""
+        assert compile_and_run(src).split() == ["1!", "3.5?", "9", "8.", "75#"]
+
+
+class TestRuntimeErrorLocations:
+    """Runtime errors name the Ago file and line, with the Ago call chain."""
+
+    def test_error_in_function_and_lambda(self, tmp_path):
+        import sys
+        prog = tmp_path / "boom.ago"
+        prog.write_text("""dici("start")
+des geta(luum, ia) {
+    redeo luum[ia]
+}
+fo := des (xa) {
+    ya := 10 / xa
+    redeo ya
+}
+dici(fo(2).es())
+xaem := [1, 2, 3]
+dici(geta(xaem, 7).es())
+""")
+        main = Path(__file__).resolve().parent.parent / "main.py"
+        r = subprocess.run([sys.executable, str(main), str(prog)], capture_output=True, text=True)
+        assert r.returncode != 0
+        assert r.stdout.split()[-2:] == ["start", "5"]
+        assert "--> boom.ago:3" in r.stderr and "called from boom.ago:11" in r.stderr
+        prog.write_text(prog.read_text().replace("fo(2)", "fo(0)"))
+        r = subprocess.run([sys.executable, str(main), str(prog)], capture_output=True, text=True)
+        assert "--> boom.ago:6" in r.stderr and "called from boom.ago:9" in r.stderr
+
+
+class TestSharedCaptures:
+    """Lambdas share the variables they capture with the enclosing scope."""
+
+    def test_counter_and_closure_state(self):
+        src = """
+numa := 0
+incremento := des {
+    numa = numa + 1
+}
+incremento()
+incremento()
+dici(numa.es())
+numa = 10
+incremento()
+dici(numa.es())
+des faciesco() {
+    summa := 0
+    redeo des(xa) {
+        summa = summa + xa
+        summa
+    }
+}
+addo := faciesco()
+addo(5)
+dici(addo(7).es())
+listaem := [1, 2]
+pushio := des(va) { listaem.inseri(0, va) }
+pushio(3)
+inseri(listaem, 0, 4)
+pushio(5)
+dici(listaem.es())
+des contra() {
+    ca := 1
+    duplico := des { ca = ca * 2 }
+    pro ia in 1..4 {
+        duplico()
+        ca = ca + 1
+    }
+    redeo ca
+}
+dici(contra().es())
+"""
+        out = compile_and_run(src).split()
+        assert out[:3] == ["2", "11", "12"]
+        assert out[-1] == "31"
+        assert "".join(out[3:-1]).replace(",", "") in ("[54312]", "54312")
+
+    def test_two_lambdas_share_one_variable(self):
+        src = """
+ca := 0
+addo := des(xa) { ca = ca + xa }
+lego := des { ca }
+addo(4)
+addo(3)
+dici(lego().es())
+ca = 100
+dici(lego().es())
+"""
+        assert compile_and_run(src).split() == ["7", "100"]
+
+
+class TestCallResultsAndFieldAssignment:
+    def test_call_the_lambda_a_function_returns(self):
+        src = """
+des addo(xa) {
+    redeo des(ya) { redeo xa + ya }
+}
+dici(addo(1)(2).es())
+dici(II.addo()(5).es())
+dici((des(za) { redeo za * 3 })(4).es())
+"""
+        assert compile_and_run(src).split() == ["3", "7", "12"]
+
+    def test_field_assignment(self):
+        src = """
+su := {"keya": 1, "inner": {"b": 2}}
+su.keya = 5
+su.inner.b = 7
+su.noves = "n"
+dici(su.keya.es())
+dici(su.inner.b.es())
+dici(su.noves)
+"""
+        assert compile_and_run(src).split() == ["5", "7", "n"]
+
+
+class TestNativeTwins:
+    """Numeric functions get a native twin; results must match the generic path."""
+
+    def test_fib_uses_the_twin(self):
+        src = """
+des fiba(na) {
+    si na < 2 {
+        redeo na
+    }
+    redeo fiba(na - 1) + fiba(na - 2)
+}
+dici(fiba(20).es())
+"""
+        from src.AgoCodeGenerator import generate
+        from src.AgoParser import AgoParser
+        rust = generate(AgoParser().parse(src))
+        assert "fn __fni_fiba(mut __n_na: i128) -> i128" in rust
+        assert compile_and_run(src).split() == ["6765"]
+
+    def test_inanis_and_converted_arguments_take_the_generic_path(self):
+        src = """
+des dupla(na) {
+    redeo na * 2
+}
+nium := inanis
+dici(dupla(2.7).es())
+dici(dupla("4").es())
+yium := 5
+dici(dupla(yium).es())
+"""
+        assert compile_and_run(src).split() == ["4", "8", "10"]
+
+
+class TestNativeStrings:
+    def test_concatenation_and_append(self):
+        src = """
+ses := ""
+pro ia in 0.<5 {
+    ses = ses + ies + ","
+}
+dici(ses)
+tes := "x"
+tes = tes + tes
+dici(tes)
+ues := "a" + 2.5.es() + verum.es() + "}{"
+dici(ues)
+nium := inanis
+ves := "n=" + nes
+dici(ves)
+xa := 7
+zes := "v" + xes
+zes = zes + "!" + zes
+dici(zes)
+"""
+        assert compile_and_run(src).split() == [
+            "0,1,2,3,4,", "xx", "a2.5true}{", "n=inanis", "v7!v7",
+        ]
+
+
+class TestNativeLists:
+    def test_native_list_operations_match_the_runtime(self):
+        src = """
+xaem := [3, 1, 2]
+xaem[0] = 2
+xaem.inseri(1, 7)
+inseri(xaem, 0, 5)
+dici(xes)
+sa := 0
+pro ia in 0.<xa {
+    sa = sa + xaem[ia]
+}
+dici(ses)
+farum := [1, 2.5]
+farum[1] = farum[0] + 0.25
+dici(farum[1].es())
+xaem[xaem[1]] = 9
+dici(xaem.es())
+"""
+        from src.AgoCodeGenerator import generate
+        from src.AgoParser import AgoParser
+        assert "Vec<i128>" in generate(AgoParser().parse(src))
+        assert compile_and_run(src).split() == [
+            "5", "2", "7", "1", "2", "17", "1.25", "5", "2", "9", "1", "2",
+        ]
+
+
+class TestNativeStructs:
+    def test_fixed_field_struct_matches_the_runtime(self):
+        src = """
+pu := {"xa": 1, "ya": 2}
+pu = {"xa": pu.ya, "ya": pu.xa}
+dici(pu.xa.es() + pu.ya.es())
+pu.xa = "s"
+dici(pu.xa.es())
+pro ia in 0.<3 {
+    pu["ya"] = pu.ya + ia
+}
+dici(pu.ya.es())
+ra := pu.ya
+dici(res)
+"""
+        from src.AgoCodeGenerator import generate
+        from src.AgoParser import AgoParser
+        assert "__nsf_pu__xa_f" in generate(AgoParser().parse(src))
+        assert compile_and_run(src).split() == ["21", "s", "4", "4"]

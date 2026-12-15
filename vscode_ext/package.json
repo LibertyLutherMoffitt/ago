@@ -1,8 +1,8 @@
 {
   "name": "ago-lang",
   "displayName": "Ago Language Support",
-  "description": "Ago (.ago) support: highlighting, live diagnostics, run/check commands, snippets, type-ending hovers and outline.",
-  "version": "0.2.0",
+  "description": "Ago (.ago) support: highlighting, a language server (diagnostics, go to definition, references, rename, completion, hover), run/check/format commands and snippets.",
+  "version": "0.3.0",
   "publisher": "ago-dev",
   "license": "MIT",
   "icon": "images/ago.png",
@@ -70,6 +70,10 @@
       {
         "command": "ago.showRust",
         "title": "Ago: Show Generated Rust"
+      },
+      {
+        "command": "ago.format",
+        "title": "Ago: Format File"
       }
     ],
     "menus": {
@@ -104,7 +108,12 @@
             "off"
           ],
           "default": "onType",
-          "description": "When to run `ago --check` and show errors in the editor."
+          "description": "When to check the file and show errors in the editor."
+        },
+        "ago.languageServer": {
+          "type": "boolean",
+          "default": true,
+          "description": "Use the `ago lsp` language server. Off: errors come from `ago --check` and hover from the type endings."
         }
       }
     }

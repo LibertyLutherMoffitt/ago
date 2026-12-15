@@ -54,6 +54,10 @@ _INT_LIT = re.compile(r"\s*AgoType::Int\((-?[0-9]+)\)")
 # `__n_<name>`, `-ae` in an f64 `__nf_<name>`, `-am` in a bool `__nb_<name>`.
 _NAT = re.compile(r"\s*AgoType::(Int|Float|Bool)\((__n[fb]?_[A-Za-z_0-9]+)\)")
 _NAT_PREFIX = {"Int": "__n_", "Float": "__nf_", "Bool": "__nb_"}
+# A call to a function's native twin (see AgoCodeGenerator): `__fni_<f>`
+# returns an i128, `__fnf_<f>` an f64, `__fnb_<f>` a bool.
+_NATCALL = re.compile(r"\s*AgoType::(Int|Float|Bool)\((__fn([ifb])_[A-Za-z_0-9]+)\(")
+_NATCALL_KIND = {"Int": "i", "Float": "f", "Bool": "b"}
 _FLOAT_LIT = re.compile(r"\s*AgoType::Float\((-?[0-9][0-9.]*(?:[eE][-+]?[0-9]+)?)\)")
 _BOOL_LIT = re.compile(r"\s*AgoType::Bool\((true|false)\)")
 _IDENT = re.compile(r"\s*([A-Za-z_][A-Za-z_0-9]*)")
@@ -115,6 +119,15 @@ class _Parse:
         if m:
             self.i = m.end()
             return ("bool", m.group(1))
+        m = _NATCALL.match(s, self.i)
+        if m:
+            if _NATCALL_KIND[m.group(1)] != m.group(3):
+                return None
+            close = _match_paren(s, m.end() - 1)
+            if close < 0 or not s.startswith(")", close + 1):
+                return None
+            self.i = close + 2
+            return ("nat", s[m.start(2) : close + 1])
         m = _NAT.match(s, self.i)
         if m:
             kind, name = m.group(1), m.group(2)
@@ -221,7 +234,9 @@ def native_bool(expr: str) -> Optional[str]:
 def _may_panic(node) -> bool:
     """Can evaluating this (pure) tree panic?  Only integer / and % can:
     by zero, or i128::MIN / -1.  Float division and division by a literal
-    other than 0 and -1 cannot."""
+    other than 0 and -1 cannot.  A call to a native function can panic."""
+    if node[0] == "nat":
+        return "(" in node[1]
     if node[0] != "call":
         return False
     _, op, args = node
@@ -260,9 +275,9 @@ def _vars(node, acc: list[str]) -> None:
 
 
 def _nat_type(name: str) -> str:
-    if name.startswith("__nf_"):
+    if name.startswith(("__nf_", "__fnf_")):
         return "f"
-    if name.startswith("__nb_"):
+    if name.startswith(("__nb_", "__fnb_")):
         return "b"
     return "i"
 
@@ -505,3 +520,116 @@ def fast_cond(expr: str) -> str:
         return f"{{ {lets} {native} }}" if lets else native
     body = f"match {scrut} {{ {pat} => {native}, _ => matches!({generic}, AgoType::Bool(true)) }}"
     return f"{{ {lets} {body} }}" if lets else f"({body})"
+
+
+# -- string concatenation ----------------------------------------------------
+#
+# `"line " + ies + ": "` is generated as nested `add(&a, &b)` calls, each
+# allocating an intermediate AgoType::String.  When every part is known to be
+# a string (a literal, a native string local, or anything converted with
+# `.as_type(TargetType::String)`), the chain is one `format!` instead.  The
+# runtime turns ints, floats and bools into text with `to_string()`, which is
+# what `{}` prints, and string + non-string is an error, so a chain is only
+# folded when all its parts are strings.
+
+_STR_LIT = re.compile(r'AgoType::String\(("(?:[^"\\]|\\.)*")\.to_string\(\)\)')
+_STR_NAT = re.compile(r"AgoType::String\((__ns_[A-Za-z_0-9]+)\.clone\(\)\)")
+_AS_STRING = ".as_type(TargetType::String)"
+_SCALAR = re.compile(r"AgoType::(Int|Float|Bool)\(")
+_FMT_HEAD = 'AgoType::String(format!("'
+
+
+def _split_args(text: str) -> Optional[list[str]]:
+    parts, depth, start, i, n = [], 0, 0, 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif c == "," and depth == 0:
+            parts.append(text[start:i].strip())
+            start = i + 1
+        i += 1
+    if depth != 0:
+        return None
+    parts.append(text[start:].strip())
+    return parts
+
+
+def _closed(expr: str, open_idx: int) -> bool:
+    """The '(' at open_idx closes at the end of expr."""
+    return _match_paren(expr, open_idx) == len(expr) - 1
+
+
+def _str_parts(expr: str) -> Optional[list[str]]:
+    """format! arguments that concatenate to `expr`'s string, or None."""
+    expr = expr.strip()
+    if expr.startswith("add(") and _closed(expr, 3):
+        args = _split_args(expr[4:-1])
+        if not args or len(args) != 2 or not all(a.startswith("&") for a in args):
+            return None
+        left = _str_parts(args[0][1:])
+        right = _str_parts(args[1][1:]) if left is not None else None
+        return None if right is None else left + right
+    if expr.startswith(_FMT_HEAD) and _closed(expr, len("AgoType::String")):
+        inner = expr[len("AgoType::String(format!("):-2]
+        args = _split_args(inner)
+        if not args or args[0] != '"' + "{}" * (len(args) - 1) + '"':
+            return None
+        return args[1:]
+    m = _STR_LIT.fullmatch(expr)
+    if m:
+        return [m.group(1)]
+    m = _STR_NAT.fullmatch(expr)
+    if m:
+        return [m.group(1)]
+    if expr.endswith(_AS_STRING):
+        inner = expr[: -len(_AS_STRING)]
+        m = _SCALAR.match(inner)
+        if m and _closed(inner, m.end() - 1):
+            kind = m.group(1)
+            native = (
+                native_num(inner, "i") if kind == "Int"
+                else native_num(inner, "f") if kind == "Float"
+                else native_bool(inner)
+            )
+            if native is not None:
+                return [native]
+        return [f"ago_text(&{inner})"]
+    return None
+
+
+def fold_concat(expr: str) -> Optional[str]:
+    """`AgoType::String(format!(..))` for a string concatenation chain."""
+    if not expr.startswith("add("):
+        return None
+    parts = _str_parts(expr)
+    if parts is None:
+        return None
+    return f'AgoType::String(format!("{"{}" * len(parts)}", {", ".join(parts)}))'
+
+
+def native_str(expr: str) -> Optional[str]:
+    """A Rust `String` for `expr` when it is certainly a string, else None."""
+    expr = expr.strip()
+    folded = fold_concat(expr) or expr
+    if folded.startswith(_FMT_HEAD) and _closed(folded, len("AgoType::String")):
+        return folded[len("AgoType::String("):-1]
+    parts = _str_parts(folded)
+    if parts is None or len(parts) != 1:
+        return None
+    part = parts[0]
+    if part.startswith('"'):
+        return f"{part}.to_string()"
+    if part.startswith("__ns_") and part.isidentifier():
+        return f"{part}.clone()"
+    if part.startswith("ago_text("):
+        return f"{part}.into_owned()"
+    return f"{part}.to_string()"

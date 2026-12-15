@@ -652,6 +652,30 @@ class AgoSemanticChecker:
 
         return (None, None)
 
+    def _returns_lambda(self, node: Any) -> bool:
+        """Is `node` (a postfix base or op) a lambda or an -o function call?"""
+        if node is None or isinstance(node, str):
+            return False
+        d = to_dict(node)
+        if d.get("body") is not None and "params" in d:
+            return True  # a lambda literal
+        if d.get("paren") is not None:
+            inner = to_dict(d.get("expr")) if d.get("expr") is not None else {}
+            inner = to_dict(inner.get("value")) if inner.get("value") is not None else inner
+            return self._returns_lambda(inner.get("base")) and not inner.get("ops")
+        call = d.get("call")
+        if call is None or isinstance(call, str):
+            return False
+        func = to_dict(call).get("func")
+        if func is None:
+            return False
+        name = str(func)
+        sym = self.sym_table.get_symbol(name)
+        return (
+            sym is not None and sym.category == "func"
+            and len(name) > 1 and name.endswith("o")
+        )
+
     def _infer_call_type(self, call_node: Any) -> str:
         """Infer return type of a function call."""
         d = to_dict(call_node)
@@ -730,6 +754,26 @@ class AgoSemanticChecker:
                         # Get element type for single element access
                         current_type = get_element_type(current_type)
             
+            # f(1)(2): only a function ending in -o returns something callable
+            elif op_d.get("apply") is not None:
+                prev = ops[op_index - 1] if op_index else base
+                if not self._returns_lambda(prev):
+                    self.report_error(
+                        "Only a lambda, or a call to a function whose name ends "
+                        "in -o, can be called",
+                        parent_node,
+                    )
+                args_node = to_dict(op_d["apply"]).get("args")
+                if args_node:
+                    args_d = to_dict(args_node)
+                    rest = args_d.get("rest") or []
+                    for arg in [args_d.get("first")] + [
+                        r[1] if isinstance(r, (list, tuple)) else r for r in rest
+                    ]:
+                        if arg is not None:
+                            self.infer_expr_type(arg)
+                current_type = "Any"
+
             # Handle method call: meth:(PERIOD call:nodotcall_stmt)
             elif op_d.get("meth") is not None:
                 meth_info = op_d["meth"]
@@ -1620,6 +1664,18 @@ class AgoSemanticChecker:
         # Handle indexed assignment (index is now a list, empty means no indexing)
         index = d.get("index")
         if index is not None and (isinstance(index, (list, tuple)) and len(index) > 0 or not isinstance(index, (list, tuple))):
+            first = index[0] if isinstance(index, (list, tuple)) else index
+            if (
+                not isinstance(first, str)
+                and to_dict(first).get("field") is not None
+                and target_type not in ("struct", "Any")
+            ):
+                self.report_error(
+                    f"'{var_name}.{to_dict(first)['field']} = ...' sets a struct "
+                    f"field, but '{var_name}' is a {sym.type_t}",
+                    ast,
+                )
+                return
             if target_type in LIST_TYPES:
                 target_type = get_element_type(target_type)
             elif target_type == "string":

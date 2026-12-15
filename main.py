@@ -11,6 +11,7 @@ Usage:
 """
 
 import argparse
+import contextlib
 import json
 import os
 import subprocess
@@ -122,6 +123,17 @@ def print_help():
     print(f"""{get_banner()}
 {C}Usage:{E} ago {G}FILE{E} [{Y}OPTIONS{E}]
        ago {G}vscode{E} [--editor NAME] [--vsix PATH] [--uninstall]
+       ago {G}COMMAND{E} [...]
+
+{C}Commands:{E}
+  {G}fmt{E} [--check] [PATH...]   Format .ago files (--check: only report)
+  {G}test{E} [PATH...]            Run the test_ functions in .ago files
+  {G}watch{E} FILE                Re-run a file whenever it changes
+  {G}doc{E} [FILE...] [-o DIR]    Reference pages from comments (no FILE: stdlib)
+  {G}explain{E} [CODE]            Explain an error code such as E0101
+  {G}lsp{E}                       Language server on stdin/stdout (for editors)
+  {G}playground{E} [-o DIR]       Build the browser playground (--serve to open it)
+  {G}vscode{E}                    Install the VS Code extension
 
 {C}Arguments:{E}
   {G}FILE{E}                   Ago source file (.ago)
@@ -249,11 +261,12 @@ def parse_source(source: str, file_path: Path, as_json: bool = False):
         if as_json:
             emit_json_diagnostics(file_path, [
                 {"line": line, "col": col, "severity": "error",
-                 "message": f"parse error: {msg}", "prelude": in_prelude}
+                 "message": f"parse error: {msg}", "prelude": in_prelude,
+                 "code": "E0001"}
             ])
             sys.exit(1)
         where = f"{'prelude' if in_prelude else file_path}:{line}:{col}"
-        print_error(f"parse error at {where}: {msg}")
+        print_error(f"parse error at {where}: {msg} [E0001]")
         if len(detail) > 1:
             print(detail[1], file=sys.stderr)
         sys.exit(1)
@@ -262,11 +275,22 @@ def parse_source(source: str, file_path: Path, as_json: bool = False):
 
 
 def report_semantic_errors(file_path: Path, errors, as_json: bool) -> None:
+    from src.AgoExplain import code_for, suggest
+
+    try:
+        user_text = file_path.read_text()
+    except OSError:
+        user_text = ""
     diags = []
     for err in errors:
         line, col, in_prelude = user_location(err.line, err.col)
+        message = err.message
+        hint = suggest(message, user_text)
+        if hint:
+            message += f" ({hint})"
         diags.append({"line": line, "col": col, "severity": "error",
-                      "message": err.message, "prelude": in_prelude})
+                      "message": message, "prelude": in_prelude,
+                      "code": code_for(message)})
     if as_json:
         emit_json_diagnostics(file_path, diags)
         return
@@ -275,7 +299,12 @@ def report_semantic_errors(file_path: Path, errors, as_json: bool) -> None:
         where = ""
         if d["line"] is not None:
             where = f"{'prelude' if d['prelude'] else file_path}:{d['line']}:{d['col']}: "
-        print(f"  {c('→', Colors.RED)} {where}{d['message']}", file=sys.stderr)
+        code = f" [{d['code']}]" if d["code"] else ""
+        print(f"  {c('→', Colors.RED)} {where}{d['message']}{code}", file=sys.stderr)
+    if any(d["code"] for d in diags):
+        first = next(d["code"] for d in diags if d["code"])
+        print(c(f"  run 'ago explain {first}' for more about an error", Colors.DIM),
+              file=sys.stderr)
 
 
 def _write_if_changed(path: Path, content: str) -> None:
@@ -319,6 +348,11 @@ edition = "2021"
 
 [dependencies]
 ago_stdlib = {{ path = "{stdlib}" }}
+
+# Line tables only: runtime errors can name the Ago line (via the backtrace)
+# without full debug info, and the optimised code is unchanged.
+[profile.release]
+debug = "line-tables-only"
 """
 
 
@@ -336,46 +370,9 @@ def compile_rust(
     cached = BIN_CACHE_DIR / key
 
     if not cached.exists():
-        setup_build_dir()
-        main_rs = OUTPUT_DIR / "src" / "main.rs"
-        _write_if_changed(main_rs, rust_code)
-
-        if verbose:
-            print_info(f"generated Rust: {main_rs}")
-        if not quiet:
-            print_info("compiling...")
-
-        result = subprocess.run(
-            ["cargo", "build", "--release", "--quiet"],
-            cwd=OUTPUT_DIR,
-            capture_output=True,
-            text=True,
-        )
-
-        if result.returncode != 0:
-            # The checker accepted the program, so this is an Ago bug.
-            print_error(
-                "compilation failed: the generated Rust did not build. This is a "
-                "bug in the Ago compiler, not in your program; please report it "
-                "with this .ago file (rerun with --verbose for the full rustc output)."
-            )
-            # Filter out common warnings for cleaner output
-            stderr = result.stderr
-            if not verbose:
-                lines = stderr.split("\n")
-                error_lines = [
-                    line for line in lines if "error" in line.lower() or "->" in line
-                ]
-                if error_lines:
-                    stderr = "\n".join(error_lines[:20])  # Limit output
-            print(stderr, file=sys.stderr)
-            sys.exit(1)
-
-        BIN_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = cached.with_suffix(f".{os.getpid()}.tmp")
-        shutil.copy2(OUTPUT_DIR / "target" / "release" / "ago_program", tmp)
-        os.replace(tmp, cached)  # atomic: concurrent runs never see half a file
-        _prune_cache()
+        with _build_lock():
+            if not cached.exists():  # another run may have built it meanwhile
+                _build(rust_code, cached, quiet, verbose)
     elif verbose:
         print_info(f"using cached binary {cached}")
 
@@ -383,6 +380,71 @@ def compile_rust(
         return cached
     shutil.copy2(cached, output_path)
     return output_path
+
+
+@contextlib.contextmanager
+def _build_lock():
+    """One build at a time in the shared build directory.
+
+    Concurrent `ago` runs would otherwise overwrite each other's main.rs
+    while cargo is building it (and cache the wrong binary).
+    """
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        import fcntl
+    except ImportError:  # Windows: no advisory locks; builds are not shared safely
+        yield
+        return
+    with open(OUTPUT_DIR / ".lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def _build(rust_code: str, cached: Path, quiet: bool, verbose: bool) -> None:
+    """Build `rust_code` in the shared build directory into the cache."""
+    setup_build_dir()
+    main_rs = OUTPUT_DIR / "src" / "main.rs"
+    _write_if_changed(main_rs, rust_code)
+
+    if verbose:
+        print_info(f"generated Rust: {main_rs}")
+    if not quiet:
+        print_info("compiling...")
+
+    result = subprocess.run(
+        ["cargo", "build", "--release", "--quiet"],
+        cwd=OUTPUT_DIR,
+        capture_output=True,
+        text=True,
+    )
+
+    if result.returncode != 0:
+        # The checker accepted the program, so this is an Ago bug.
+        print_error(
+            "compilation failed: the generated Rust did not build. This is a "
+            "bug in the Ago compiler, not in your program; please report it "
+            "with this .ago file (rerun with --verbose for the full rustc output)."
+        )
+        # Filter out common warnings for cleaner output
+        stderr = result.stderr
+        if not verbose:
+            lines = stderr.split("\n")
+            error_lines = [
+                line for line in lines if "error" in line.lower() or "->" in line
+            ]
+            if error_lines:
+                stderr = "\n".join(error_lines[:20])  # Limit output
+        print(stderr, file=sys.stderr)
+        sys.exit(1)
+
+    BIN_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = cached.with_suffix(f".{os.getpid()}.tmp")
+    shutil.copy2(OUTPUT_DIR / "target" / "release" / "ago_program", tmp)
+    os.replace(tmp, cached)  # atomic: concurrent runs never see half a file
+    _prune_cache()
 
 
 def _prune_cache(keep: int = 64) -> None:
@@ -404,12 +466,28 @@ def run_binary(exe_path: Path) -> int:
     return result.returncode
 
 
+# ago <subcommand>: module in src/ and its entry point (argv -> exit code)
+SUBCOMMANDS = {
+    "lsp": ("AgoLSP", "main"),
+    "explain": ("AgoExplain", "main"),
+    "fmt": ("AgoFormat", "main"),
+    "test": ("AgoTest", "main"),
+    "watch": ("AgoWatch", "main"),
+    "doc": ("AgoDoc", "main"),
+    "playground": ("AgoPlayground", "main"),
+}
+
+
 def main():
     # Subcommands (a source file is never named like these)
     if len(sys.argv) > 1 and sys.argv[1] == "vscode":
         from src.AgoVSCode import main as vscode_main
 
         sys.exit(vscode_main(sys.argv[2:], AGO_HOME, CACHE_DIR))
+    if len(sys.argv) > 1 and sys.argv[1] in SUBCOMMANDS:
+        module, func = SUBCOMMANDS[sys.argv[1]]
+        mod = __import__(f"src.{module}", fromlist=[func])
+        sys.exit(getattr(mod, func)(sys.argv[2:]))
 
     args = parse_args()
 
@@ -453,11 +531,14 @@ def main():
         sys.exit(0)
 
     # Generate Rust code
-    rust_code = generate(ast)
+    rust_code = generate(ast, source_name=file_path.name, prelude_lines=PRELUDE_LINES)
 
     # Handle --emit=rust
     if args.emit == "rust":
-        print(rust_code)
+        if args.output:
+            Path(args.output).write_text(rust_code + "\n")
+        else:
+            print(rust_code)
         sys.exit(0)
 
     # Handle --emit=bin

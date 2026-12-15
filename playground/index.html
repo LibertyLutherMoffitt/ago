@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ago Playground</title>
+<link rel="icon" href="ago.svg">
+<style>
+  :root {
+    --red: #8f1620; --gold: #c9a227; --ink: #1f1a17; --paper: #fbf8f2;
+    --panel: #f4efe6; --line: #e2d9c8; --muted: #7a6f63; --err: #b3261e;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --ink: #ece6dc; --paper: #191614; --panel: #221e1b; --line: #3a332d; --muted: #a39686; --err: #ff8a80; }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; flex-direction: column; background: var(--paper); color: var(--ink);
+         font: 14px/1.45 system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: .75rem; padding: .5rem 1rem;
+           background: var(--red); color: #fff; border-bottom: 3px solid var(--gold); }
+  header img { height: 28px; }
+  header h1 { font-size: 1.05rem; margin: 0; font-weight: 600; letter-spacing: .02em; }
+  header .grow { flex: 1; }
+  header select, header button { font: inherit; padding: .25rem .6rem; border-radius: 4px;
+           border: 1px solid rgba(255,255,255,.4); background: rgba(255,255,255,.12); color: #fff; cursor: pointer; }
+  header select option { color: #000; }
+  header button:hover:not(:disabled) { background: rgba(255,255,255,.25); }
+  header button:disabled { opacity: .5; cursor: default; }
+  main { flex: 1; display: grid; grid-template-columns: 1fr 1fr; min-height: 0; }
+  @media (max-width: 800px) { main { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; } }
+  .pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; border-right: 1px solid var(--line); }
+  .bar { display: flex; gap: .25rem; padding: .3rem .5rem; background: var(--panel); border-bottom: 1px solid var(--line);
+         font-size: 12px; color: var(--muted); align-items: center; }
+  .bar button { font: inherit; border: 0; background: none; color: var(--muted); padding: .2rem .5rem;
+                border-radius: 3px; cursor: pointer; }
+  .bar button.on { background: var(--paper); color: var(--ink); box-shadow: inset 0 -2px var(--gold); }
+  .count { display: inline-block; min-width: 1.4em; padding: 0 .35em; border-radius: 8px; background: var(--err);
+           color: #fff; font-size: 11px; text-align: center; margin-left: .3em; }
+  .count.zero { background: #2e7d32; }
+  .editor { flex: 1; display: flex; min-height: 0; overflow: auto; font: 13px/1.5 var(--mono); }
+  .gutter { padding: .5rem .4rem .5rem .6rem; text-align: right; color: var(--muted); user-select: none;
+            background: var(--panel); white-space: pre; min-width: 3em; }
+  .gutter .bad { color: var(--err); font-weight: 700; }
+  textarea { flex: 1; border: 0; outline: 0; resize: none; padding: .5rem .75rem; background: transparent;
+             color: inherit; font: inherit; white-space: pre; overflow: hidden; tab-size: 4; min-height: 100%; }
+  .out { flex: 1; overflow: auto; margin: 0; }
+  pre.rust { padding: .5rem .75rem; font: 12px/1.45 var(--mono); white-space: pre; margin: 0; }
+  ul.diags { list-style: none; margin: 0; padding: 0; }
+  ul.diags li { padding: .5rem .75rem; border-bottom: 1px solid var(--line); cursor: pointer; }
+  ul.diags li:hover { background: var(--panel); }
+  .where { font: 12px var(--mono); color: var(--muted); margin-right: .5em; }
+  .code { font: 12px var(--mono); color: var(--red); margin-left: .4em; text-decoration: underline dotted; }
+  .explain { margin: .4rem 0 0; padding: .5rem .7rem; background: var(--panel); border-left: 3px solid var(--gold);
+             white-space: pre-wrap; font-size: 13px; cursor: auto; }
+  .empty { padding: 1rem; color: var(--muted); }
+  .status { font-size: 12px; opacity: .85; }
+  .kw { color: var(--red); font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <img src="ago.svg" alt="">
+  <h1>Ago Playground</h1>
+  <select id="examples" title="Examples"></select>
+  <span class="grow"></span>
+  <span class="status" id="status">Loading Python…</span>
+  <button id="format" disabled title="ago fmt">Format</button>
+  <button id="share" title="Copy a link to this program">Share</button>
+</header>
+<main>
+  <section class="pane">
+    <div class="bar">main.ago <span class="grow" style="flex:1"></span> Ctrl+Enter to check now</div>
+    <div class="editor" id="editorBox">
+      <div class="gutter" id="gutter">1</div>
+      <textarea id="src" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+    </div>
+  </section>
+  <section class="pane">
+    <div class="bar">
+      <button id="tabProblems" class="on">Problems <span class="count zero" id="count">0</span></button>
+      <button id="tabRust">Generated Rust</button>
+    </div>
+    <div class="out" id="problems"><div class="empty">Loading the compiler…</div></div>
+    <div class="out" id="rustBox" hidden><pre class="rust" id="rust"></pre></div>
+  </section>
+</main>
+<script>
+"use strict";
+const PYODIDE = "https://cdn.jsdelivr.net/npm/pyodide@314.0.8/";
+
+const EXAMPLES = {
+  "Hello": 'dici("Salve, munde!")\n',
+  "Endings convert": `# A name's ending is its type. Another ending on the same stem reads
+# the same variable, converted.
+numerusa := 42
+dici(numeruses)          # "42"
+verbumes := "3.5"
+dimidiumae := verbumae / 2   # the string read as a float
+dici(dimidiumes)             # "1.75"
+dici(numerusbs)              # a typo: the error suggests a name
+`,
+  "Functions": `# fibonacci - the na-th Fibonacci number
+des fibonaccia(na) {
+    si na < II {
+        redeo na
+    }
+    redeo fibonaccia(na - I) + fibonaccia(na - II)
+}
+
+pro ia in 0..X {
+    dici(fibonacces(ia))   # call through -es: the result as a string
+}
+`,
+  "Lambdas": `summa := 0
+addo := des (xa) {
+    summa = summa + xa   # lambdas share the variables they use
+}
+pro ia in 1..V {
+    addo(ia)
+}
+dici(summes)
+
+duplaem := mutatuum([1, 2, 3], des { redeo id * 2 })
+dici(duples)              # a list read as a string: one element per line
+`,
+  "Structs": `personau := {"nomenes": "Marcus", "aetasa": 40}
+personau.aetasa = personau.aetasa + 1
+# field names are keys, not conversions: read the field, then convert
+aetasa := personau.aetasa
+dici(personau.nomenes + " " + aetases)
+`,
+  "Tests": `des duploa(xa) {
+    redeo xa * 2
+}
+
+# run with: ago test main.ago
+des test_duploi() {
+    aequalitasi(duploa(21), 42)
+}
+`,
+};
+
+const $ = (id) => document.getElementById(id);
+const src = $("src");
+let py = null;
+let timer = null;
+
+function setStatus(t) { $("status").textContent = t; }
+
+function escapeHtml(s) {
+  return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+
+function fit() {
+  const n = src.value.split("\n").length;
+  src.style.height = "auto";
+  src.style.height = Math.max(src.scrollHeight, $("editorBox").clientHeight) + "px";
+  return n;
+}
+
+function renderGutter(bad) {
+  const n = src.value.split("\n").length;
+  let out = "";
+  for (let i = 1; i <= n; i++) out += (bad.has(i) ? `<span class="bad">${i}</span>` : i) + "\n";
+  $("gutter").innerHTML = out;
+}
+
+function goTo(line, col) {
+  const lines = src.value.split("\n");
+  let pos = 0;
+  for (let i = 0; i < line - 1 && i < lines.length; i++) pos += lines[i].length + 1;
+  pos += Math.max(col - 1, 0);
+  src.focus();
+  src.setSelectionRange(pos, pos);
+}
+
+function explain(code, li) {
+  const old = li.querySelector(".explain");
+  if (old) { old.remove(); return; }
+  const info = JSON.parse(py.globals.get("web_explain")(code));
+  if (!info) return;
+  const box = document.createElement("div");
+  box.className = "explain";
+  box.textContent = info.title + "\n\n" + info.text;
+  box.onclick = (e) => e.stopPropagation();
+  li.appendChild(box);
+}
+
+function check() {
+  if (!py) return;
+  const t0 = performance.now();
+  let result;
+  try {
+    result = JSON.parse(py.globals.get("web_compile")(src.value));
+  } catch (e) {
+    result = { diagnostics: [{ line: 1, col: 1, message: "internal error: " + e.message }], rust: null };
+  }
+  const ms = Math.round(performance.now() - t0);
+  const diags = result.diagnostics;
+  $("count").textContent = diags.length;
+  $("count").className = "count" + (diags.length ? "" : " zero");
+  renderGutter(new Set(diags.map((d) => d.line)));
+  const box = $("problems");
+  if (!diags.length) {
+    box.innerHTML = `<div class="empty">No problems. Checked in ${ms} ms — see the generated Rust.</div>`;
+  } else {
+    const ul = document.createElement("ul");
+    ul.className = "diags";
+    for (const d of diags) {
+      const li = document.createElement("li");
+      li.innerHTML = `<span class="where">${d.line}:${d.col}</span>${escapeHtml(d.message)}` +
+        (d.code ? `<span class="code" title="Explain">${d.code}</span>` : "");
+      li.onclick = () => goTo(d.line, d.col);
+      const c = li.querySelector(".code");
+      if (c) c.onclick = (e) => { e.stopPropagation(); explain(d.code, li); };
+      ul.appendChild(li);
+    }
+    box.replaceChildren(ul);
+  }
+  $("rust").textContent = result.rust || "// The program has errors; fix them to see the Rust it compiles to.";
+  setStatus(`checked in ${ms} ms`);
+}
+
+function schedule() {
+  fit();
+  renderGutter(new Set());
+  clearTimeout(timer);
+  timer = setTimeout(check, 250);
+}
+
+function tab(which) {
+  const rust = which === "rust";
+  $("tabRust").classList.toggle("on", rust);
+  $("tabProblems").classList.toggle("on", !rust);
+  $("rustBox").hidden = !rust;
+  $("problems").hidden = rust;
+}
+
+function load(text) {
+  src.value = text;
+  schedule();
+}
+
+async function boot() {
+  const sel = $("examples");
+  for (const name of Object.keys(EXAMPLES)) sel.add(new Option(name, name));
+  sel.onchange = () => load(EXAMPLES[sel.value]);
+  const fromHash = location.hash.startsWith("#code=")
+    ? decodeURIComponent(escape(atob(location.hash.slice(6)))) : null;
+  load(fromHash ?? EXAMPLES.Functions);
+  if (!fromHash) sel.value = "Functions";
+
+  src.addEventListener("input", schedule);
+  src.addEventListener("keydown", (e) => {
+    if (e.key === "Tab") {
+      e.preventDefault();
+      const { selectionStart: s, selectionEnd: t } = src;
+      src.setRangeText("    ", s, t, "end");
+      schedule();
+    } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      check();
+    }
+  });
+  window.addEventListener("resize", fit);
+  $("tabProblems").onclick = () => tab("problems");
+  $("tabRust").onclick = () => tab("rust");
+  $("share").onclick = async () => {
+    const url = location.href.split("#")[0] + "#code=" + btoa(unescape(encodeURIComponent(src.value)));
+    history.replaceState(null, "", url);
+    try { await navigator.clipboard.writeText(url); setStatus("link copied"); } catch (_) { setStatus("link in the address bar"); }
+  };
+  $("format").onclick = () => {
+    const r = JSON.parse(py.globals.get("web_format")(src.value));
+    if (r.error) setStatus(r.error); else { load(r.text); setStatus("formatted"); }
+  };
+
+  try {
+    const { loadPyodide } = await import(PYODIDE + "pyodide.mjs");
+    const pyodide = await loadPyodide({ indexURL: PYODIDE });
+    setStatus("Loading the compiler…");
+    const files = await (await fetch("py/files.json")).json();
+    for (const f of files) {
+      const text = await (await fetch("py/" + f)).text();
+      const path = "/ago/" + f;
+      pyodide.FS.mkdirTree(path.slice(0, path.lastIndexOf("/")));
+      pyodide.FS.writeFile(path, text);
+    }
+    pyodide.runPython(`
+import sys
+sys.path.insert(0, "/ago")
+sys.setrecursionlimit(3000)
+from src.AgoPlayground import web_compile, web_format, web_explain
+`);
+    py = pyodide;
+    $("format").disabled = false;
+    check();
+  } catch (e) {
+    setStatus("could not load Python");
+    $("problems").innerHTML = `<div class="empty">The playground could not start: ${escapeHtml(String(e))}.<br>
+      It loads Pyodide from cdn.jsdelivr.net and must be served over http (try <code>ago playground --serve</code>).</div>`;
+  }
+}
+boot();
+</script>
+</body>
+</html>
