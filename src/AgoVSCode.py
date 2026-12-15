@@ -98,15 +98,23 @@ def _package_json(src: Path, ago_cmd: str) -> dict:
 def build_vsix(src: Path, out: Path, ago_cmd: str) -> Path:
     pkg = _package_json(src, ago_cmd)
     out.parent.mkdir(parents=True, exist_ok=True)
+    def add(z: zipfile.ZipFile, name: str, data) -> None:
+        # Fixed timestamp: the Nix store dates every file 1970, which ZIP
+        # cannot represent (and a fixed date makes the package reproducible).
+        info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+        info.compress_type = zipfile.ZIP_DEFLATED
+        info.external_attr = 0o644 << 16
+        z.writestr(info, data)
+
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("[Content_Types].xml", CONTENT_TYPES)
-        z.writestr("extension.vsixmanifest", _manifest(pkg))
+        add(z, "[Content_Types].xml", CONTENT_TYPES)
+        add(z, "extension.vsixmanifest", _manifest(pkg))
         for f in _files(src):
             rel = f.relative_to(src).as_posix()
             if rel == "package.json":
-                z.writestr("extension/package.json", json.dumps(pkg, indent=2))
+                add(z, "extension/package.json", json.dumps(pkg, indent=2))
             else:
-                z.write(f, f"extension/{rel}")
+                add(z, f"extension/{rel}", f.read_bytes())
     return out
 
 
@@ -120,7 +128,8 @@ def install_unpacked(src: Path, ext_dir: Path, ago_cmd: str) -> Path:
     for f in _files(src):
         target = dest / f.relative_to(src)
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(f, target)
+        # copy contents only: store files are read-only and dated 1970
+        shutil.copyfile(f, target)
     (dest / "package.json").write_text(json.dumps(pkg, indent=2))
     return dest
 
