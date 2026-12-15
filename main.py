@@ -19,7 +19,7 @@ import hashlib
 import shutil
 from pathlib import Path
 
-from src.AgoParser import AgoParser
+from src.AgoParser import AgoParser, FailedParse
 from src.AgoSemanticChecker import AgoSemanticChecker
 from src.AgoCodeGenerator import generate
 
@@ -135,6 +135,7 @@ def print_help():
   {Y}--no-color{E}             Disable colored output
   {Y}-q{E}, {Y}--quiet{E}            Suppress info messages
   {Y}--verbose{E}              Show verbose output
+  {Y}--json{E}                 With --check: print diagnostics as JSON (for editors)
 
 {C}Examples:{E}
   {D}${E} ago hello.ago                      {D}# Run the program{E}
@@ -177,6 +178,7 @@ def parse_args():
     parser.add_argument("--no-color", action="store_true")
     parser.add_argument("--quiet", "-q", action="store_true")
     parser.add_argument("--verbose", action="store_true")
+    parser.add_argument("--json", action="store_true")
 
     return parser.parse_args()
 
@@ -193,12 +195,16 @@ def load_prelude() -> str:
     return ""
 
 
+# Number of lines the prelude adds in front of user code (set by read_source)
+PRELUDE_LINES = 0
+
+
 def read_source(file_path: Path) -> str:
     """Read source file with automatic stdlib prelude inclusion."""
-    # Load stdlib prelude
+    global PRELUDE_LINES
     prelude = load_prelude()
+    PRELUDE_LINES = prelude.count("\n")
 
-    # Load user code
     try:
         with open(file_path, "r") as f:
             user_code = f.read() + "\n"
@@ -209,23 +215,65 @@ def read_source(file_path: Path) -> str:
         print_error(f"permission denied: {file_path}")
         sys.exit(1)
 
-    # Combine prelude + user code
     return prelude + user_code
 
 
-def parse_source(source: str, file_path: Path):
+def user_location(line, col):
+    """Map a (line, col) in prelude+user source to the user's file.
+
+    Returns (line, col, in_prelude)."""
+    if line is None:
+        return None, None, False
+    if line <= PRELUDE_LINES:
+        return line, col, True
+    return line - PRELUDE_LINES, col, False
+
+
+def emit_json_diagnostics(file_path: Path, diags: list[dict]) -> None:
+    print(json.dumps({"file": str(file_path), "diagnostics": diags}))
+
+
+def parse_source(source: str, file_path: Path, as_json: bool = False):
     """Parse source and run semantic checks."""
     parser = AgoParser()
     semantics = AgoSemanticChecker()
 
     try:
         ast = parser.parse(source, semantics=semantics)
-    except Exception as e:
-        print_error(f"parse error in {file_path}")
-        print(f"  {e}", file=sys.stderr)
+    except FailedParse as e:
+        line, col, in_prelude = user_location(e.line, e.col)
+        detail = str(e).split("\n", 1)
+        msg = detail[0].split(": ", 1)[-1]
+        if as_json:
+            emit_json_diagnostics(file_path, [
+                {"line": line, "col": col, "severity": "error",
+                 "message": f"parse error: {msg}", "prelude": in_prelude}
+            ])
+            sys.exit(1)
+        where = f"{'prelude' if in_prelude else file_path}:{line}:{col}"
+        print_error(f"parse error at {where}: {msg}")
+        if len(detail) > 1:
+            print(detail[1], file=sys.stderr)
         sys.exit(1)
 
     return ast, semantics
+
+
+def report_semantic_errors(file_path: Path, errors, as_json: bool) -> None:
+    diags = []
+    for err in errors:
+        line, col, in_prelude = user_location(err.line, err.col)
+        diags.append({"line": line, "col": col, "severity": "error",
+                      "message": err.message, "prelude": in_prelude})
+    if as_json:
+        emit_json_diagnostics(file_path, diags)
+        return
+    print_error(f"found {len(errors)} error(s) in {file_path}")
+    for d in diags:
+        where = ""
+        if d["line"] is not None:
+            where = f"{'prelude' if d['prelude'] else file_path}:{d['line']}:{d['col']}: "
+        print(f"  {c('→', Colors.RED)} {where}{d['message']}", file=sys.stderr)
 
 
 def _write_if_changed(path: Path, content: str) -> None:
@@ -371,7 +419,7 @@ def main():
     source = read_source(file_path)
 
     # Parse and semantic check
-    ast, semantics = parse_source(source, file_path)
+    ast, semantics = parse_source(source, file_path, args.json)
 
     # Handle --ast
     if args.ast:
@@ -380,14 +428,15 @@ def main():
 
     # Report semantic errors
     if semantics.errors:
-        print_error(f"found {len(semantics.errors)} error(s) in {file_path}")
-        for error in semantics.errors:
-            print(f"  {c('→', Colors.RED)} {error}", file=sys.stderr)
+        report_semantic_errors(file_path, semantics.errors, args.json)
         sys.exit(1)
 
     # Handle --check
     if args.check:
-        print_success(f"no errors in {file_path}")
+        if args.json:
+            emit_json_diagnostics(file_path, [])
+        else:
+            print_success(f"no errors in {file_path}")
         sys.exit(0)
 
     # Generate Rust code

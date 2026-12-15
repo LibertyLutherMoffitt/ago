@@ -28,9 +28,10 @@ TatSu behaviours that are reproduced on purpose (the AST depends on them):
 from __future__ import annotations
 
 import re
-from typing import Any, Optional
+from bisect import bisect_right
+from typing import Any, NamedTuple, Optional
 
-__all__ = ["AST", "AgoParser", "FailedParse", "KEYWORDS"]
+__all__ = ["AST", "AgoParser", "FailedParse", "KEYWORDS", "ParseInfo"]
 
 
 KEYWORDS: frozenset[str] = frozenset(
@@ -52,20 +53,50 @@ class FailedParse(Exception):
         self.pos = pos
 
 
+class ParseInfo(NamedTuple):
+    line: int  # 1-based
+    col: int  # 1-based
+    pos: int
+
+
+class _LineIndex:
+    __slots__ = ("starts",)
+
+    def __init__(self, text: str):
+        starts = [0]
+        find = text.find
+        i = find("\n")
+        while i >= 0:
+            starts.append(i + 1)
+            i = find("\n", i + 1)
+        self.starts = starts
+
+    def info(self, pos: int) -> ParseInfo:
+        line = bisect_right(self.starts, pos)
+        return ParseInfo(line, pos - self.starts[line - 1] + 1, pos)
+
+
 class AST(dict):
     """A dict with attribute access (missing names read as ``None``).
 
     Mirrors ``tatsu.ast.AST`` closely enough for the checker and generator.
+    Statement and expression nodes also carry their source position, exposed
+    as ``parseinfo`` (line, col) like TatSu's, so errors can point at code.
     """
 
-    __slots__ = ()
+    __slots__ = ("_pos", "_lines")
 
     def __getattr__(self, name: str) -> Any:
+        if name in ("_pos", "_lines"):
+            return None
         return self.get(name)
 
     @property
-    def parseinfo(self) -> None:  # TatSu compatibility: no parse info is kept
-        return None
+    def parseinfo(self) -> Optional[ParseInfo]:
+        lines = getattr(self, "_lines", None)
+        if lines is None:
+            return None
+        return lines.info(self._pos)
 
     def __reduce__(self):
         return (AST, (dict(self),))
@@ -103,10 +134,11 @@ _FAIL = None  # rule failure is signalled by returning None
 
 
 class _Parser:
-    __slots__ = ("text", "n", "far", "expected", "skip", "memo_expr")
+    __slots__ = ("text", "n", "far", "expected", "skip", "memo_expr", "lines")
 
     def __init__(self, text: str):
         self.text = text
+        self.lines = _LineIndex(text)
         self.n = len(text)
         self.far = 0
         self.expected: set[str] = set()
@@ -792,6 +824,31 @@ class _Parser:
         if node is not None:
             cst.append(node)
         return tuple(cst), e
+
+
+def _located(method):
+    """Record the start position of AST nodes a rule returns."""
+
+    def wrapper(self, p, *args, **kwargs):
+        r = method(self, p, *args, **kwargs)
+        if r is not None:
+            node = r[0]
+            if type(node) is AST and getattr(node, "_lines", None) is None:
+                node._pos = self.skip(self.text, p).end()
+                node._lines = self.lines
+        return r
+
+    wrapper.__name__ = method.__name__
+    return wrapper
+
+
+for _name in (
+    "statement", "method_decl", "declaration_stmt", "reassignment_stmt",
+    "if_stmt", "while_stmt", "for_stmt", "return_stmt", "lambda_decl",
+    "nodotcall_stmt", "expression", "pg", "item", "item_postfix",
+    "primary_item", "indexing", "block",
+):
+    setattr(_Parser, _name, _located(getattr(_Parser, _name)))
 
 
 def _ast_set(node: AST, key: str, value: Any) -> None:
