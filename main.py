@@ -121,6 +121,7 @@ def print_help():
 
     print(f"""{get_banner()}
 {C}Usage:{E} ago {G}FILE{E} [{Y}OPTIONS{E}]
+       ago {G}vscode{E} [--editor NAME] [--vsix PATH] [--uninstall]
 
 {C}Arguments:{E}
   {G}FILE{E}                   Ago source file (.ago)
@@ -142,6 +143,7 @@ def print_help():
   {D}${E} ago hello.ago {Y}--check{E}              {D}# Check for errors{E}
   {D}${E} ago hello.ago {Y}--emit{E}=rust          {D}# Output Rust code{E}
   {D}${E} ago hello.ago {Y}--emit{E}=bin {Y}-o{E} hello  {D}# Compile to binary{E}
+  {D}${E} ago vscode                         {D}# Install the VS Code extension{E}
 
 {C}Type Endings:{E}
   {G}-a{E}    int        {G}-ae{E}   float      {G}-es{E}    string     {G}-am{E}   bool
@@ -398,6 +400,12 @@ def run_binary(exe_path: Path) -> int:
 
 
 def main():
+    # Subcommands (a source file is never named like these)
+    if len(sys.argv) > 1 and sys.argv[1] == "vscode":
+        from src.AgoVSCode import main as vscode_main
+
+        sys.exit(vscode_main(sys.argv[2:], AGO_HOME, CACHE_DIR))
+
     args = parse_args()
 
     # Handle --no-color

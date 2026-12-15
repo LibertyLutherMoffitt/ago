@@ -43,6 +43,9 @@
             
             # Copy stdlib (Ago standard library prelude)
             cp -r stdlib $out/lib/ago/
+
+            # VS Code extension sources (installed with `ago vscode`)
+            cp -r vscode_ext $out/lib/ago/
             
             # Copy the compiled stdlib (needed for linking)
             cp -r src/rust/target $out/lib/ago/src/rust/
@@ -65,7 +68,7 @@ _ago() {
     COMPREPLY=()
     cur="''${COMP_WORDS[COMP_CWORD]}"
     prev="''${COMP_WORDS[COMP_CWORD-1]}"
-    opts="--help --version --check --emit --output --ast --no-color --quiet --verbose"
+    opts="--help --version --check --emit --output --ast --no-color --quiet --verbose --json"
     
     case "$prev" in
         --emit)
@@ -78,6 +81,11 @@ _ago() {
             ;;
     esac
     
+    if [[ $COMP_CWORD -eq 1 && "$cur" != -* ]]; then
+        COMPREPLY=( $(compgen -W "vscode" -- "$cur") $(compgen -f -X '!*.ago' -- "$cur") )
+        return 0
+    fi
+
     if [[ "$cur" == -* ]]; then
         COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
     else
@@ -114,6 +122,8 @@ ZSH
             cat > $out/share/fish/vendor_completions.d/ago.fish <<'FISH'
 complete -c ago -f
 complete -c ago -a '(__fish_complete_suffix .ago)'
+complete -c ago -n '__fish_use_subcommand' -a vscode -d 'Install the VS Code extension'
+complete -c ago -l json -d 'Diagnostics as JSON (with --check)'
 complete -c ago -l help -d 'Show help message'
 complete -c ago -l version -d 'Show version'
 complete -c ago -l check -d 'Only run semantic checks'
