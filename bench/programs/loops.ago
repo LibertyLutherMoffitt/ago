@@ -1,0 +1,8 @@
+# Nested arithmetic loops
+suma := 0
+pro ia in 0.<3000 {
+    pro ja in 0.<3000 {
+        suma = suma + (ia * ja) % 7
+    }
+}
+dici(sumes)

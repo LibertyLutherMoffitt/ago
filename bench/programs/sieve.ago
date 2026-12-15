@@ -1,0 +1,20 @@
+# Sieve of Eratosthenes with a bool list and indexed assignment
+na := 2000000
+flagas := [verum]
+pro ia in 1..na {
+    flagas.inseri(ia, verum)
+}
+counta := 0
+pa := 2
+dum pa <= na {
+    si flagas[pa] {
+        counta = counta + 1
+        ma := pa * pa
+        dum ma <= na {
+            flagas[ma] = falsus
+            ma = ma + pa
+        }
+    }
+    pa = pa + 1
+}
+dici(countes)

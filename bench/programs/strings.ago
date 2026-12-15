@@ -1,0 +1,5 @@
+# String concatenation and printing
+pro ia in 0.<200000 {
+    les := "line " + ies + ": " + "ago"
+    dici(les)
+}

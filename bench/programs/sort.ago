@@ -1,0 +1,12 @@
+# Build a pseudo-random int list and sort it with the prelude quicksort
+seeda := 42
+numaem := [0]
+pro ia in 1.<20000 {
+    seeda = (seeda * 1103515245 + 12345) % 2147483648
+    numaem.inseri(ia, seeda % 1000000)
+}
+sortuum := numaem.celerorduum(des { id })
+firstium := sortuum[0]
+lastium := sortuum[19999]
+dici(firstes)
+dici(lastes)

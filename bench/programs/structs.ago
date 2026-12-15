@@ -1,0 +1,7 @@
+# Struct field access and update in a loop
+pu := {"xa": 0, "ya": 1}
+pro ia in 0.<1000000 {
+    pu["xa"] = pu.xa + pu.ya
+    pu["ya"] = ia % 3
+}
+dici(pu.xes)

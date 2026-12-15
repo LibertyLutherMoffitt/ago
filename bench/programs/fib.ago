@@ -1,0 +1,9 @@
+# Recursive Fibonacci: function calls + integer arithmetic
+des fiba(na) {
+    si na < 2 {
+        redeo na
+    }
+    redeo fiba(na - 1) + fiba(na - 2)
+}
+ra := fiba(30)
+dici(res)
